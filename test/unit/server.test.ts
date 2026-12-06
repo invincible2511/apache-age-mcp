@@ -1,0 +1,283 @@
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { afterEach, describe, expect, it } from "vitest";
+import type { Database, Session, SessionOptions } from "../../src/db.js";
+import { createServer } from "../../src/server.js";
+import { buildNeighborCypher } from "../../src/tools.js";
+
+interface Call {
+  sql: string;
+  params?: unknown[];
+  session: SessionOptions;
+}
+
+/** Records SQL and answers with canned rows, in order. */
+class FakeDatabase implements Database {
+  calls: Call[] = [];
+  constructor(private readonly responses: unknown[][][] = []) {}
+
+  async withSession<T>(options: SessionOptions, work: (session: Session) => Promise<T>): Promise<T> {
+    const next = async (sql: string, params?: unknown[]) => {
+      this.calls.push({ sql, params, session: options });
+      return { rows: this.responses.shift() ?? [] };
+    };
+    return work({
+      query: next as Session["query"],
+      queryArrays: next,
+    });
+  }
+
+  async close(): Promise<void> {}
+}
+
+const vertex = (id: number, name: string) =>
+  `{"id": ${id}, "label": "Person", "properties": {"name": "${name}"}}::vertex`;
+const edge = (id: number, start: number, end: number) =>
+  `{"id": ${id}, "label": "KNOWS", "end_id": ${end}, "start_id": ${start}, "properties": {}}::edge`;
+
+let client: Client | undefined;
+
+async function connect(db: Database, config = { readOnly: true, maxRows: 3 }) {
+  const server = createServer({ db, config });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  client = new Client({ name: "test", version: "0.0.0" });
+  await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+  return client;
+}
+
+async function call(c: Client, name: string, args: Record<string, unknown> = {}) {
+  const result = await c.callTool({ name, arguments: args });
+  const text = (result.content as { type: string; text: string }[])[0]!.text;
+  return { isError: result.isError === true, text, json: result.isError ? undefined : JSON.parse(text) };
+}
+
+afterEach(async () => {
+  await client?.close();
+  client = undefined;
+});
+
+describe("tool registration", () => {
+  it("exposes five tools with read-only hints", async () => {
+    const c = await connect(new FakeDatabase());
+    const { tools } = await c.listTools();
+    expect(tools.map((t) => t.name).sort()).toEqual([
+      "describe_graph",
+      "explain_cypher",
+      "get_vertex_neighbors",
+      "list_graphs",
+      "run_cypher",
+    ]);
+    const run = tools.find((t) => t.name === "run_cypher")!;
+    expect(run.annotations).toMatchObject({ readOnlyHint: true, destructiveHint: false });
+    expect(run.description).toContain("read-only");
+  });
+
+  it("marks run_cypher destructive when writes are enabled", async () => {
+    const c = await connect(new FakeDatabase(), { readOnly: false, maxRows: 3 });
+    const { tools } = await c.listTools();
+    expect(tools.find((t) => t.name === "run_cypher")!.annotations).toMatchObject({
+      readOnlyHint: false,
+      destructiveHint: true,
+    });
+  });
+});
+
+describe("run_cypher", () => {
+  it("rejects write clauses in read-only mode without touching the database", async () => {
+    const db = new FakeDatabase();
+    const c = await connect(db);
+    const result = await call(c, "run_cypher", { graph: "g", query: "MATCH (n) DETACH DELETE n" });
+    expect(result.isError).toBe(true);
+    expect(result.text).toContain("DETACH, DELETE");
+    expect(db.calls).toEqual([]);
+  });
+
+  it("rejects an unsafe graph name without touching the database", async () => {
+    const db = new FakeDatabase();
+    const c = await connect(db);
+    const result = await call(c, "run_cypher", { graph: "g', $$x$$) --", query: "RETURN 1" });
+    expect(result.isError).toBe(true);
+    expect(result.text).toContain("Invalid graph name");
+    expect(db.calls).toEqual([]);
+  });
+
+  it("builds the SQL, binds params and parses agtype rows", async () => {
+    const db = new FakeDatabase([[[vertex(1, "Alice"), '"Alice"']]]);
+    const c = await connect(db);
+    const result = await call(c, "run_cypher", {
+      graph: "g",
+      query: "MATCH (n:Person) WHERE n.name = $name RETURN n, n.name AS name;",
+      params: { name: "Alice" },
+    });
+    expect(result.isError).toBe(false);
+    expect(db.calls).toEqual([
+      {
+        sql: "SELECT * FROM ag_catalog.cypher('g', $cypher$MATCH (n:Person) WHERE n.name = $name RETURN n, n.name AS name$cypher$, $1) AS (c0 agtype, c1 agtype) LIMIT 4",
+        params: ['{"name":"Alice"}'],
+        session: { readOnly: true },
+      },
+    ]);
+    expect(result.json).toEqual({
+      columns: ["n", "name"],
+      rows: [{ n: { kind: "vertex", id: 1, label: "Person", properties: { name: "Alice" } }, name: "Alice" }],
+      row_count: 1,
+      truncated: false,
+    });
+  });
+
+  it("caps rows and reports truncation", async () => {
+    const db = new FakeDatabase([[["1"], ["2"], ["3"], ["4"]]]);
+    const c = await connect(db);
+    const result = await call(c, "run_cypher", { graph: "g", query: "UNWIND range(1, 10) AS x RETURN x" });
+    expect(result.json).toMatchObject({ rows: [{ x: 1 }, { x: 2 }, { x: 3 }], row_count: 3, truncated: true });
+  });
+
+  it("honours a smaller limit", async () => {
+    const db = new FakeDatabase([[["1"], ["2"]]]);
+    const c = await connect(db);
+    const result = await call(c, "run_cypher", { graph: "g", query: "UNWIND range(1, 10) AS x RETURN x", limit: 1 });
+    expect(db.calls[0]!.sql).toMatch(/LIMIT 2$/);
+    expect(result.json).toMatchObject({ row_count: 1, truncated: true });
+  });
+
+  it("uses explicit columns for RETURN *", async () => {
+    const db = new FakeDatabase([[["1", "2"]]]);
+    const c = await connect(db);
+    const inferred = await call(c, "run_cypher", { graph: "g", query: "MATCH (a), (b) RETURN *" });
+    expect(inferred.isError).toBe(true);
+    const explicit = await call(c, "run_cypher", { graph: "g", query: "MATCH (a), (b) RETURN *", columns: ["a", "b"] });
+    expect(explicit.json).toMatchObject({ columns: ["a", "b"], rows: [{ a: 1, b: 2 }] });
+  });
+
+  it("runs writes without a SQL LIMIT in a read-write transaction when enabled", async () => {
+    const db = new FakeDatabase([[["1"], ["2"], ["3"], ["4"], ["5"]]]);
+    const c = await connect(db, { readOnly: false, maxRows: 3 });
+    const result = await call(c, "run_cypher", { graph: "g", query: "UNWIND range(1, 5) AS i CREATE (n {i: i}) RETURN i" });
+    expect(db.calls[0]!.sql).not.toContain("LIMIT");
+    expect(db.calls[0]!.session).toEqual({ readOnly: false });
+    expect(result.json).toMatchObject({ row_count: 3, truncated: true });
+  });
+
+  it("keeps reads in a read-only transaction even when writes are enabled", async () => {
+    const db = new FakeDatabase([[]]);
+    const c = await connect(db, { readOnly: false, maxRows: 3 });
+    await call(c, "run_cypher", { graph: "g", query: "MATCH (n) RETURN n" });
+    expect(db.calls[0]!.session).toEqual({ readOnly: true });
+  });
+
+  it("reports database errors with detail and hint", async () => {
+    const db: Database = {
+      async withSession() {
+        throw Object.assign(new Error('syntax error at or near "|"'), {
+          code: "42601",
+          severity: "ERROR",
+          hint: "Check the query",
+        });
+      },
+      async close() {},
+    };
+    const c = await connect(db);
+    const result = await call(c, "run_cypher", { graph: "g", query: "MATCH (a)-[:A|B]->(b) RETURN a" });
+    expect(result.isError).toBe(true);
+    expect(result.text).toBe('PostgreSQL error 42601: syntax error at or near "|"\nHint: Check the query');
+  });
+});
+
+describe("explain_cypher", () => {
+  it("wraps the query in EXPLAIN and always rolls back", async () => {
+    const db = new FakeDatabase([[["Function Scan on cypher"], ["  cost=0.00..10.00"]]]);
+    const c = await connect(db);
+    const result = await call(c, "explain_cypher", { graph: "g", query: "MATCH (n) RETURN n", analyze: true });
+    expect(db.calls[0]).toMatchObject({
+      sql: "EXPLAIN (ANALYZE, BUFFERS, FORMAT TEXT) SELECT * FROM ag_catalog.cypher('g', $cypher$MATCH (n) RETURN n$cypher$) AS (c0 agtype)",
+      session: { readOnly: true, rollback: true },
+    });
+    expect(result.json).toMatchObject({ analyzed: true, plan: "Function Scan on cypher\n  cost=0.00..10.00" });
+  });
+
+  it("rejects writes in read-only mode", async () => {
+    const db = new FakeDatabase();
+    const c = await connect(db);
+    const result = await call(c, "explain_cypher", { graph: "g", query: "CREATE (n) RETURN n" });
+    expect(result.isError).toBe(true);
+    expect(db.calls).toEqual([]);
+  });
+});
+
+describe("get_vertex_neighbors", () => {
+  it("builds depth- and direction-limited Cypher", () => {
+    const args = { graph: "g", label: "Person", property: "name", value: "A" };
+    expect(buildNeighborCypher(args).paths).toBe("MATCH p = (v:Person)-[*1..1]-(n) WHERE v.name = $value RETURN p");
+    expect(buildNeighborCypher({ ...args, depth: 3, direction: "out", edgeLabel: "KNOWS" }).paths).toBe(
+      "MATCH p = (v:Person)-[:KNOWS*1..3]->(n) WHERE v.name = $value RETURN p",
+    );
+    expect(buildNeighborCypher({ ...args, direction: "in" }).paths).toContain("<-[*1..1]-(n)");
+    expect(() => buildNeighborCypher({ ...args, depth: 6 })).toThrow("depth");
+    expect(() => buildNeighborCypher({ ...args, label: "Person) DETACH DELETE (x" })).toThrow("Invalid label");
+    expect(() => buildNeighborCypher({ ...args, property: "name = 1 OR true" })).toThrow("Invalid property key");
+  });
+
+  it("collects neighbours at their shortest depth and dedupes edges", async () => {
+    const path1 = `[${vertex(1, "A")}, ${edge(10, 1, 2)}, ${vertex(2, "B")}]::path`;
+    const path2 = `[${vertex(1, "A")}, ${edge(10, 1, 2)}, ${vertex(2, "B")}, ${edge(11, 2, 3)}, ${vertex(3, "C")}]::path`;
+    const path3 = `[${vertex(1, "A")}, ${edge(12, 1, 3)}, ${vertex(3, "C")}]::path`;
+    const db = new FakeDatabase([[[vertex(1, "A")]], [[path1], [path2], [path3]]]);
+    const c = await connect(db);
+    const result = await call(c, "get_vertex_neighbors", { graph: "g", label: "Person", property: "name", value: "A", depth: 2 });
+
+    expect(db.calls[1]!.params).toEqual(['{"value":"A"}']);
+    expect(db.calls[1]!.sql).toContain("[*1..2]");
+    expect(result.json.start.map((v: { id: number }) => v.id)).toEqual([1]);
+    expect(result.json.neighbors.map((n: { depth: number; vertex: { id: number } }) => [n.vertex.id, n.depth])).toEqual([
+      [2, 1],
+      [3, 1],
+    ]);
+    expect(result.json.edges.map((e: { id: number }) => e.id)).toEqual([10, 11, 12]);
+    expect(result.json.truncated).toBe(false);
+  });
+
+  it("explains when no start vertex matches", async () => {
+    const db = new FakeDatabase([[]]);
+    const c = await connect(db);
+    const result = await call(c, "get_vertex_neighbors", { graph: "g", label: "Person", property: "name", value: "Nobody" });
+    expect(result.json).toMatchObject({ start: [], neighbors: [] });
+    expect(result.json.note).toContain("Nobody");
+    expect(db.calls).toHaveLength(1);
+  });
+});
+
+describe("describe_graph", () => {
+  it("reports a missing graph with the available names", async () => {
+    const db = new FakeDatabase([[], [{ name: "movies" }]] as unknown as unknown[][][]);
+    const c = await connect(db);
+    const result = await call(c, "describe_graph", { graph: "nope" });
+    expect(result.isError).toBe(true);
+    expect(result.text).toContain("Available graphs: movies");
+  });
+
+  it("summarises labels, counts, property keys and endpoints", async () => {
+    const db = new FakeDatabase([
+      [{ graphid: "16000" }],
+      [
+        { name: "Person", kind: "v", schema: "g", table: "Person", estimate: -1 },
+        { name: "KNOWS", kind: "e", schema: "g", table: "KNOWS", estimate: -1 },
+      ],
+      [{ count: "2" }],
+      [{ properties: '{"name": "A", "born": 1964}' }, { properties: '{"name": "B", "tags": ["x"]}' }],
+      [{ count: "1" }],
+      [{ properties: '{"since": 2001.5}' }],
+      [{ from: "Person", to: "Person", sampled: 1 }],
+    ] as unknown as unknown[][][]);
+    const c = await connect(db);
+    const result = await call(c, "describe_graph", { graph: "g", sample_size: 10 });
+
+    expect(result.json.vertex_labels).toEqual([
+      { label: "Person", count: 2, property_keys: { born: ["number"], name: ["string"], tags: ["list"] } },
+    ]);
+    expect(result.json.edge_labels).toEqual([
+      { label: "KNOWS", count: 1, property_keys: { since: ["number"] }, endpoints: [{ from: "Person", to: "Person", sampled: 1 }] },
+    ]);
+    expect(db.calls[2]!.sql).toBe('SELECT count(*)::text AS count FROM ONLY "g"."Person"');
+    expect(db.calls.every((call) => call.session.readOnly)).toBe(true);
+  });
+});
