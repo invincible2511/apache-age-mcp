@@ -1,0 +1,31 @@
+# Contributing
+
+Thanks for taking the time to help. Bug reports, fixes and small focused improvements are welcome.
+
+## Reporting a bug
+
+Open an issue with:
+
+- the AGE and PostgreSQL versions (`SELECT extversion FROM pg_extension WHERE extname = 'age'; SELECT version();`),
+- the tool you called and its arguments, with the graph and data reduced to a minimal example,
+- the result you expected and the result or error you got.
+
+Please do not include connection strings, passwords or private data. Report security issues privately through GitHub's "Report a vulnerability" option rather than in a public issue.
+
+## Making a change
+
+1. Install Node.js 22 and run `npm ci`.
+2. Make the change, with tests. Parsing and query-building logic is covered by unit tests in `test/unit`; behaviour that depends on AGE belongs in `test/integration`.
+3. Run `npm run lint`, `npm run build` and `npm test`. The integration tests need Docker, or an AGE database in `AGE_TEST_DATABASE_URL` (its `movies` and `mcp_scratch` graphs will be recreated).
+4. Open a pull request that explains what changed and why.
+
+Keep the tool surface small. A new tool or option should solve a problem that the existing ones cannot, and anything that can change data must stay behind `AGE_READ_ONLY=false`.
+
+## Project layout
+
+- `src/agtype.ts` parses agtype text into JSON
+- `src/cypher.ts` tokenizer, write-clause detection, column inference and SQL building
+- `src/db.ts` connection pool and transaction handling
+- `src/tools.ts` tool implementations
+- `src/server.ts` MCP tool registration and schemas
+- `src/index.ts` stdio entry point
