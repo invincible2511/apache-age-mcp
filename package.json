@@ -1,0 +1,59 @@
+{
+  "name": "apache-age-mcp",
+  "version": "0.1.0",
+  "description": "MCP server for exploring and querying Apache AGE graphs in PostgreSQL",
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "apache-age",
+    "postgresql",
+    "cypher",
+    "graph-database"
+  ],
+  "license": "MIT",
+  "author": "Ajinkya Pawar",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/invincible2511/apache-age-mcp.git"
+  },
+  "bugs": {
+    "url": "https://github.com/invincible2511/apache-age-mcp/issues"
+  },
+  "homepage": "https://github.com/invincible2511/apache-age-mcp#readme",
+  "type": "module",
+  "bin": {
+    "apache-age-mcp": "dist/index.js"
+  },
+  "files": [
+    "dist",
+    "!dist/**/*.test.*"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "test:unit": "vitest run test/unit",
+    "test:integration": "vitest run test/integration",
+    "start": "node dist/index.js",
+    "prepublishOnly": "npm run lint && npm run build && npm test"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "pg": "^8.23.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^22.20.7",
+    "@types/pg": "^8.23.1",
+    "eslint": "^10.16.0",
+    "testcontainers": "^11.14.0",
+    "typescript": "~6.0.3",
+    "typescript-eslint": "^8.74.0",
+    "vitest": "^5.1.2"
+  }
+}
