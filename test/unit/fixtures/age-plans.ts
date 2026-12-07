@@ -50,3 +50,15 @@ export const itemIndexDefinitions = [
   "CREATE INDEX item_props_gin ON probe.\"Item\" USING gin (properties)",
   "CREATE UNIQUE INDEX \"Item_pkey\" ON probe.\"Item\" USING btree (id)"
 ];
+
+// MATCH (n:Item) WHERE n.`it's "q"'::agtype` = 1 RETURN n
+export const oddKey = "Seq Scan on \"Item\" n  (cost=0.00..106.10 rows=20 width=32)\n  Filter: (agtype_access_operator(VARIADIC ARRAY[properties, '\"it''s \\\"q\\\"''::agtype\"'::agtype]) = '1'::agtype)";
+
+// MATCH (n:Item) WHERE n.name = n.tag RETURN n
+export const propVsProp = "Seq Scan on \"Item\" n  (cost=0.00..116.10 rows=20 width=32)\n  Filter: (agtype_access_operator(VARIADIC ARRAY[properties, '\"name\"'::agtype]) = agtype_access_operator(VARIADIC ARRAY[properties, '\"tag\"'::agtype]))";
+
+// MATCH (n:Item) WHERE 'n5' = n.name RETURN n
+export const constLeft = "Seq Scan on \"Item\" n  (cost=0.00..106.10 rows=20 width=32)\n  Filter: ('\"n5\"'::agtype = agtype_access_operator(VARIADIC ARRAY[properties, '\"name\"'::agtype]))";
+
+// MATCH (n:Item) WHERE n.name = $name RETURN n, as a generic prepared plan (plan_cache_mode = force_generic_plan)
+export const genericParam = "Seq Scan on \"Item\" n  (cost=0.00..116.10 rows=20 width=32)\n  Filter: (agtype_access_operator(VARIADIC ARRAY[properties, '\"name\"'::agtype]) = agtype_access_operator($1, '\"name\"'::agtype))";

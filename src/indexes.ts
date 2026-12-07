@@ -1,4 +1,4 @@
-import { quoteIdent } from "./cypher.js";
+import { quoteIdent, quoteLiteral } from "./cypher.js";
 
 export interface LabelTable {
   label: string;
@@ -33,9 +33,14 @@ const ACCESS = /agtype_access_operator\(VARIADIC ARRAY\[(?:[A-Za-z_]\w*\.)?prope
 const ACCESS_KEY = /'((?:[^']|'')*)'::agtype/g;
 // Inline property maps such as (n:Person {name: 'x'}) compile to properties @> '{...}'::agtype.
 const CONTAINMENT = /(?:^|[\s(])(?:[A-Za-z_]\w*\.)?properties @> (?:'((?:[^']|'')*)'::agtype)?/;
-// A B-tree helps when the access expression is compared, not when it is passed to a function such as STARTS WITH.
-const COMPARED_AFTER = /^ (?:=|<|>|<=|>=) /;
-const COMPARED_BEFORE = / (?:=|<|>|<=|>=) $/;
+// A B-tree helps when the access expression is compared with a constant or a parameter, not with
+// another property (n.a = n.b) and not when it is passed to a function such as STARTS WITH.
+const LITERAL = String.raw`'(?:[^']|'')*'::agtype(?:\[\])?`;
+// In a generic plan, $name becomes agtype_access_operator($1, '"name"'::agtype).
+const PARAM = String.raw`\$\d+|agtype_access_operator\(\$\d+(?:, '(?:[^']|'')*'::agtype)+\)`;
+const OPERATOR = String.raw`(?:<=|>=|=|<|>)`;
+const COMPARED_AFTER = new RegExp(String.raw`^ ${OPERATOR} (?:ANY \()?(?:${LITERAL}|${PARAM})`);
+const COMPARED_BEFORE = new RegExp(String.raw`(?:${LITERAL}|${PARAM}) ${OPERATOR} $`);
 
 function unquoteName(name: string): string {
   return name.startsWith('"') ? name.slice(1, -1).replaceAll('""', '"') : name;
@@ -119,21 +124,18 @@ export function suggestIndexes(planText: string, labels: LabelTable[], existingI
     for (const match of filter.matchAll(ACCESS)) {
       const start = match.index;
       const end = start + match[0].length;
-      if (!COMPARED_AFTER.test(filter.slice(end, end + 5)) && !COMPARED_BEFORE.test(filter.slice(Math.max(0, start - 5), start))) {
-        continue;
-      }
+      if (!COMPARED_AFTER.test(filter.slice(end)) && !COMPARED_BEFORE.test(filter.slice(0, start))) continue;
       const keys = accessKeys(match[1]!);
       if (!keys) continue;
+      // Coverage is checked against the plan's own spelling, which is how pg_get_indexdef prints it too.
       const expression = `agtype_access_operator(VARIADIC ARRAY[properties${match[1]}])`;
       if (existing.some((definition) => leadsWith(definition, expression))) continue;
-      const property = keys.join(".");
-      suggestions.set(`${table}\0btree\0${property}`, {
+      const path = keys.map((key) => `${quoteLiteral(JSON.stringify(key))}::ag_catalog.agtype`).join(", ");
+      suggestions.set(`${table}\0btree\0${JSON.stringify(keys)}`, {
         label: label.label,
-        property,
+        property: keys.join("."),
         kind: "btree",
-        sql:
-          `CREATE INDEX CONCURRENTLY ON ${target} USING btree ` +
-          `(ag_catalog.agtype_access_operator(VARIADIC ARRAY[properties${match[1]!.replaceAll("'::agtype", "'::ag_catalog.agtype")}]));`,
+        sql: `CREATE INDEX CONCURRENTLY ON ${target} USING btree (ag_catalog.agtype_access_operator(VARIADIC ARRAY[properties, ${path}]));`,
       });
     }
 

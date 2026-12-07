@@ -23,6 +23,7 @@ const labelFields = {
   property_keys: z.record(z.string(), z.array(z.string())).describe("Property key to the JSON types seen in the sample."),
   sampled_rows: z.number().describe("Rows actually read for property_keys."),
   optional_keys: z.array(z.string()).describe("Keys missing from at least one sampled row."),
+  sample: z.enum(["first", "random"]).describe("How this label was sampled; random falls back to first without usable statistics."),
   indexes: z
     .array(z.looseObject({ name: z.string(), definition: z.string() }))
     .describe("Indexes on the label's table, as pg_get_indexdef prints them."),

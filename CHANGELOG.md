@@ -13,7 +13,7 @@ All 0.1.0 tool names, arguments and output fields are unchanged; this release on
 - An `explore_graph` prompt with completion of graph names.
 - A `age://graphs/{graph}/schema` resource template with the `describe_graph` output for each graph, using planner-estimated counts.
 - `explain_cypher` returns `index_suggestions`: a B-tree expression index for compared properties or a GIN index for inline property maps, for each filtered sequential scan of a label table not already covered by an index. The SQL is returned as text and never executed.
-- `describe_graph` returns `indexes` for each label, and `sampled_rows` and `optional_keys` alongside `property_keys`.
+- `describe_graph` returns `indexes` for each label, and `sampled_rows`, `optional_keys` and `sample` alongside `property_keys`.
 - `describe_graph` accepts `sample: "random"` to sample with `TABLESAMPLE BERNOULLI` instead of reading the first rows.
 - `idempotentHint` annotations on read tools; `explain_cypher` is marked non-destructive.
 - An `mcpName` in `package.json` and a `server.json` for the MCP Registry, and a release workflow that publishes to npm and the registry from a version tag.

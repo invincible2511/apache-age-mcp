@@ -110,6 +110,35 @@ describe("suggestIndexes", () => {
     ]);
   });
 
+  it("only suggests a B-tree when the property is compared with a constant or a parameter", () => {
+    expect(suggestIndexes(plans.propVsProp, labels, defaults)).toEqual([]);
+    expect(suggestIndexes(plans.constLeft, labels, defaults)).toEqual([btree("name")]);
+    expect(suggestIndexes(plans.genericParam, labels, defaults)).toEqual([btree("name")]);
+  });
+
+  it("builds the SQL from the parsed keys, so quotes and ::agtype inside a key stay inside its literal", () => {
+    expect(suggestIndexes(plans.oddKey, labels, defaults)).toEqual([
+      {
+        label: "Item",
+        property: `it's "q"'::agtype`,
+        kind: "btree",
+        sql: `CREATE INDEX CONCURRENTLY ON "probe"."Item" USING btree (ag_catalog.agtype_access_operator(VARIADIC ARRAY[properties, '"it''s \\"q\\"''::agtype"'::ag_catalog.agtype]));`,
+      },
+    ]);
+  });
+
+  it("keeps a flat dotted key and a nested path apart", () => {
+    const plan = [
+      `Seq Scan on "Item" n  (cost=0.00..63.01 rows=1 width=32)`,
+      `  Filter: ((agtype_access_operator(VARIADIC ARRAY[properties, '"meta.x"'::agtype]) = '1'::agtype) AND ` +
+        `(agtype_access_operator(VARIADIC ARRAY[properties, '"meta"'::agtype, '"x"'::agtype]) = '1'::agtype))`,
+    ].join("\n");
+    expect(suggestIndexes(plan, labels, defaults)).toEqual([
+      btree("meta.x", `'"meta.x"'::ag_catalog.agtype`),
+      btree("meta.x", `'"meta"'::ag_catalog.agtype, '"x"'::ag_catalog.agtype`),
+    ]);
+  });
+
   it("does not attribute a filter to the wrong label", () => {
     expect(suggestIndexes(plans.whereEquals, [{ label: "Other", schema: "probe", table: "Other" }], [])).toEqual([]);
   });

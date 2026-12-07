@@ -107,6 +107,7 @@ describe.skipIf(!enabled)("Apache AGE integration", () => {
         property_keys: { released: ["number"], tagline: ["string"], title: ["string"] },
         sampled_rows: 4,
         optional_keys: [],
+        sample: "first",
         indexes: [{ name: "Movie_pkey", definition: 'CREATE UNIQUE INDEX "Movie_pkey" ON movies."Movie" USING btree (id)' }],
       },
       {
@@ -115,6 +116,7 @@ describe.skipIf(!enabled)("Apache AGE integration", () => {
         property_keys: { born: ["number"], name: ["string"] },
         sampled_rows: 12,
         optional_keys: [],
+        sample: "first",
         indexes: [{ name: "Person_pkey", definition: 'CREATE UNIQUE INDEX "Person_pkey" ON movies."Person" USING btree (id)' }],
       },
     ]);
@@ -125,6 +127,7 @@ describe.skipIf(!enabled)("Apache AGE integration", () => {
         property_keys: { roles: ["list"] },
         sampled_rows: 14,
         optional_keys: [],
+        sample: "first",
         endpoints: [{ from: "Person", to: "Movie", sampled: 14 }],
         indexes: edgeIndexes("ACTED_IN"),
       },
@@ -134,6 +137,7 @@ describe.skipIf(!enabled)("Apache AGE integration", () => {
         property_keys: {},
         sampled_rows: 8,
         optional_keys: [],
+        sample: "first",
         endpoints: [{ from: "Person", to: "Movie", sampled: 8 }],
         indexes: edgeIndexes("DIRECTED"),
       },
@@ -150,7 +154,11 @@ describe.skipIf(!enabled)("Apache AGE integration", () => {
     // movies has never been analyzed, so random sampling falls back to the first rows.
     const fallback = await call(readOnly, "describe_graph", { graph: "movies", sample: "random" });
     const first = await call(readOnly, "describe_graph", { graph: "movies" });
-    expect(fallback.json, fallback.text).toMatchObject({ sample: "random", vertex_labels: first.json.vertex_labels });
+    expect(fallback.json, fallback.text).toMatchObject({ sample: "random" });
+    for (const labels of ["vertex_labels", "edge_labels"]) {
+      expect(fallback.json[labels].map((l: { sample: string }) => l.sample)).toEqual(["first", "first"]);
+      expect(fallback.json[labels]).toEqual(first.json[labels]);
+    }
 
     const admin = new pg.Client({ connectionString: url });
     await admin.connect();
@@ -166,8 +174,8 @@ describe.skipIf(!enabled)("Apache AGE integration", () => {
     const { json, text } = await call(readOnly, "describe_graph", { graph: "mcp_scratch", sample: "random", sample_size: 50 });
     expect(json, text).toBeDefined();
     const sampled = json.vertex_labels.find((l: { label: string }) => l.label === "Sampled");
-    expect(sampled.sampled_rows).toBeGreaterThan(0);
-    expect(sampled.sampled_rows).toBeLessThanOrEqual(50);
+    expect(sampled.sample).toBe("random");
+    expect(sampled.sampled_rows).toBe(50);
     expect(sampled.property_keys).toEqual({ i: ["number"], odd: ["boolean"] });
     expect(sampled.optional_keys).toEqual(["odd"]);
   });
@@ -342,6 +350,7 @@ describe.skipIf(!enabled)("Apache AGE integration", () => {
 
       const equality = { graph: "mcp_scratch", query: "MATCH (g:Gadget) WHERE g.serial = 'g42' RETURN g" };
       const containment = { graph: "mcp_scratch", query: "MATCH (g:Gadget {size: 7}) RETURN g" };
+      const oddKey = { graph: "mcp_scratch", query: "MATCH (g:Gadget) WHERE g.`it's \"q\"'::agtype` = 1 RETURN g" };
       const before = await call(readOnly, "explain_cypher", equality);
       expect(before.json, before.text).toBeDefined();
       expect(before.json.index_suggestions).toEqual([
@@ -356,6 +365,9 @@ describe.skipIf(!enabled)("Apache AGE integration", () => {
       expect(map.json.index_suggestions).toEqual([
         { label: "Gadget", property: "size", kind: "gin", sql: 'CREATE INDEX CONCURRENTLY ON "mcp_scratch"."Gadget" USING gin (properties);' },
       ]);
+      const odd = await call(readOnly, "explain_cypher", oddKey);
+      expect(odd.json.index_suggestions).toEqual([expect.objectContaining({ property: `it's "q"'::agtype`, kind: "btree" })]);
+      expect((await call(readOnly, "explain_cypher", { ...equality, query: "MATCH (g:Gadget) WHERE g.serial = g.size RETURN g" })).json.index_suggestions).toEqual([]);
 
       // The server only returns the SQL; an administrator runs it, here on a fresh session without AGE's search_path.
       const fresh = new pg.Client({ connectionString: url });
@@ -363,6 +375,7 @@ describe.skipIf(!enabled)("Apache AGE integration", () => {
       try {
         await fresh.query(before.json.index_suggestions[0].sql);
         await fresh.query(map.json.index_suggestions[0].sql);
+        await fresh.query(odd.json.index_suggestions[0].sql);
       } finally {
         await fresh.end();
       }
@@ -372,6 +385,8 @@ describe.skipIf(!enabled)("Apache AGE integration", () => {
       expect(after.json.index_suggestions).toEqual([]);
       expect(after.json.plan).toMatch(/Index Scan|Bitmap Index Scan/);
       expect((await call(readOnly, "explain_cypher", containment)).json.index_suggestions).toEqual([]);
+      // The index built from the parsed key is the one the plan's filter matches.
+      expect((await call(readOnly, "explain_cypher", oddKey)).json.index_suggestions).toEqual([]);
 
       const { json } = await call(readOnly, "describe_graph", { graph: "mcp_scratch" });
       const gadget = json.vertex_labels.find((l: { label: string }) => l.label === "Gadget");

@@ -89,15 +89,19 @@ export function createServer(context: ToolContext): McpServer {
   const { readOnly, maxRows } = context.config;
   const server = new McpServer({ name: "apache-age-mcp", version }, { instructions: serverInstructions(context.config) });
 
-  // Completion is a convenience; a database error should not surface as a protocol error.
-  const completeGraph = async (value: string | undefined) => {
+  // Completion and resource listing are conveniences: a database error is logged and
+  // treated as "no graphs" instead of failing the client's request.
+  const graphNames = async (): Promise<string[]> => {
     try {
       const { graphs } = await listGraphs(context);
-      return graphs.map((g) => g.name).filter((name) => name.startsWith(value ?? ""));
-    } catch {
+      return graphs.map((g) => g.name);
+    } catch (error) {
+      console.error(`apache-age-mcp: could not list graphs: ${formatError(error)}`);
       return [];
     }
   };
+  const completeGraph = async (value: string | undefined) =>
+    (await graphNames()).filter((name) => name.startsWith(value ?? ""));
   const readOnlyTool = { readOnlyHint: true, idempotentHint: true, openWorldHint: false } as const;
 
   server.registerTool(
@@ -273,16 +277,13 @@ export function createServer(context: ToolContext): McpServer {
   server.registerResource(
     "graph_schema",
     new ResourceTemplate("age://graphs/{graph}/schema", {
-      list: async () => {
-        const { graphs } = await listGraphs(context);
-        return {
-          resources: graphs.map((g) => ({
-            uri: `age://graphs/${g.name}/schema`,
-            name: `${g.name} schema`,
-            mimeType: "application/json",
-          })),
-        };
-      },
+      list: async () => ({
+        resources: (await graphNames()).map((name) => ({
+          uri: `age://graphs/${name}/schema`,
+          name: `${name} schema`,
+          mimeType: "application/json",
+        })),
+      }),
       complete: { graph: completeGraph },
     }),
     {

@@ -84,17 +84,20 @@ export async function describeGraph({ db }: ToolContext, args: DescribeGraphArgs
     for (const label of labels) {
       const table = `${quoteIdent(label.schema)}.${quoteIdent(label.table)}`;
       const count = exactCounts ? await exactCount(session, table) : label.estimate >= 0 ? Math.round(label.estimate) : null;
-      const { sampledRows, propertyKeys, optionalKeys } = await samplePropertyKeys(
-        session,
-        sampleClause(table, sample, sampleSize, label.estimate, "$1"),
-        sampleSize,
-      );
+      let method: SampleMethod = sample === "random" && label.estimate > 0 ? "random" : "first";
+      let keys = await samplePropertyKeys(session, sampleClause(table, method, sampleSize, label.estimate, "$1"), sampleSize);
+      // A stale high estimate makes the random sample come back short; the first rows beat too few rows.
+      if (method === "random" && keys.sampledRows < Math.min(sampleSize, Math.floor(label.estimate))) {
+        method = "first";
+        keys = await samplePropertyKeys(session, sampleClause(table, method, sampleSize, label.estimate, "$1"), sampleSize);
+      }
       const summary = {
         label: label.name,
         count,
-        property_keys: propertyKeys,
-        sampled_rows: sampledRows,
-        optional_keys: optionalKeys,
+        property_keys: keys.propertyKeys,
+        sampled_rows: keys.sampledRows,
+        optional_keys: keys.optionalKeys,
+        sample: method,
       };
       const labelIndexes = indexes
         .filter((index) => index.label === label.name)
@@ -102,7 +105,7 @@ export async function describeGraph({ db }: ToolContext, args: DescribeGraphArgs
       if (label.kind === "v") {
         vertexLabels.push({ ...summary, indexes: labelIndexes });
       } else {
-        const from = sampleClause(table, sample, sampleSize, label.estimate, "$2");
+        const from = sampleClause(table, method, sampleSize, label.estimate, "$2");
         const endpoints = await sampleEndpoints(session, from, graphId, sampleSize);
         edgeLabels.push({ ...summary, endpoints, indexes: labelIndexes });
       }
@@ -177,16 +180,24 @@ function typeOf(value: AgValue): string {
   return typeof value;
 }
 
+const MIN_SAMPLE_PERCENT = 0.001;
+const SAMPLE_SCAN_FACTOR = 20;
+
 /**
  * The FROM ... LIMIT tail of a sample query. A random sample uses TABLESAMPLE BERNOULLI
- * with a percentage aimed at about twice the rows needed, so it stays cheap on large
- * tables, then shuffles and cuts. Without a planner estimate it reads the first rows.
+ * with a percentage aimed at about twice the rows needed, stops reading after
+ * SAMPLE_SCAN_FACTOR times that many rows (a stale low estimate would otherwise make it
+ * read the whole table), then shuffles and cuts. Without an estimate it reads the first rows.
  */
 export function sampleClause(table: string, method: SampleMethod, size: number, estimate: number, limitParam: string): string {
   if (method === "random" && estimate > 0) {
-    // Inlined rather than bound: it is computed here from numbers, never taken from input.
-    const percent = Math.min(100, (200 * size) / estimate);
-    return `FROM ONLY ${table} TABLESAMPLE BERNOULLI (${percent}) ORDER BY random() LIMIT ${limitParam}`;
+    // Inlined rather than bound: both numbers are computed here, never taken from input as text.
+    const percent = Number(Math.min(100, Math.max(MIN_SAMPLE_PERCENT, (100 * (2 * size + 10)) / estimate)).toFixed(4));
+    const cap = SAMPLE_SCAN_FACTOR * size;
+    return (
+      `FROM (SELECT * FROM ONLY ${table} TABLESAMPLE BERNOULLI (${percent}) LIMIT ${cap}) s ` +
+      `ORDER BY random() LIMIT ${limitParam}`
+    );
   }
   return `FROM ONLY ${table} LIMIT ${limitParam}`;
 }

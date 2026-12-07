@@ -145,16 +145,16 @@ Every new connection runs `LOAD 'age'` (or the library named in `AGE_LIBRARY`) a
 | Tool | What it does | Arguments | Returns |
 | --- | --- | --- | --- |
 | `list_graphs` | Lists AGE graphs with their vertex and edge label counts. | none | `graphs: [{name, schema, vertex_labels, edge_labels}]` |
-| `describe_graph` | Vertex and edge labels with row counts, property keys and their JSON types (from a sample), which vertex labels each edge label connects, and the indexes on each label. | `graph`, `sample_size` (default 100), `exact_counts` (default true), `sample` (`first` or `random`, default `first`) | `graph`, `counts`, `sampled_rows_per_label`, `sample`, and `vertex_labels` / `edge_labels`, each `[{label, count, property_keys, sampled_rows, optional_keys, indexes}]`; edge labels add `endpoints` |
+| `describe_graph` | Vertex and edge labels with row counts, property keys and their JSON types (from a sample), which vertex labels each edge label connects, and the indexes on each label. | `graph`, `sample_size` (default 100), `exact_counts` (default true), `sample` (`first` or `random`, default `first`) | `graph`, `counts`, `sampled_rows_per_label`, `sample`, and `vertex_labels` / `edge_labels`, each `[{label, count, property_keys, sampled_rows, optional_keys, sample, indexes}]`; edge labels add `endpoints` |
 | `run_cypher` | Runs one Cypher statement and returns rows as JSON. Columns are inferred from `RETURN`. | `graph`, `query`, `params`, `columns`, `limit` | `columns`, `rows`, `row_count`, `truncated`, `note` when truncated |
 | `get_vertex_neighbors` | Finds vertices by label and property value and returns the vertices and edges within `depth` hops. | `graph`, `label`, `property`, `value`, `depth` (1 to 5), `direction`, `edge_label`, `limit` | `start`, `start_truncated`, `neighbors: [{depth, vertex}]`, `edges`, `paths_read`, `truncated`, `note` |
 | `explain_cypher` | Returns the PostgreSQL plan and the generated SQL, with index suggestions. With `analyze: true` it executes the query and always rolls back. | `graph`, `query`, `params`, `columns`, `analyze` | `sql`, `analyzed`, `plan`, `index_suggestions: [{label, property, kind, sql}]` |
 
-New in 0.2.0: `describe_graph` returns `sampled_rows`, `optional_keys` and `indexes` per label and accepts `sample`; `explain_cypher` returns `index_suggestions`. Every 0.1.0 field is unchanged.
+New in 0.2.0: `describe_graph` returns `sampled_rows`, `optional_keys`, `sample` and `indexes` per label and accepts `sample`; `explain_cypher` returns `index_suggestions`. Every 0.1.0 field is unchanged.
 
 Every tool declares an output schema and returns its result twice: as `structuredContent` for clients that use output schemas, and as the same JSON in a text block for clients that do not. The schemas are deliberately loose, so fields can be added in later releases without breaking validation.
 
-In `describe_graph`, `property_keys` maps each key to the JSON types seen in the sample, `sampled_rows` is how many rows were read for it, and `optional_keys` lists keys missing from at least one sampled row. With `sample: "random"` the rows come from `TABLESAMPLE BERNOULLI`, with a percentage derived from the planner's row estimate (`pg_class.reltuples`); tables that have never been analyzed have no estimate, so they fall back to the first rows.
+In `describe_graph`, `property_keys` maps each key to the JSON types seen in the sample, `sampled_rows` is how many rows were read for it, and `optional_keys` lists keys missing from at least one sampled row. With `sample: "random"` the rows come from `TABLESAMPLE BERNOULLI`, with a percentage derived from the planner's row estimate (`pg_class.reltuples`) and the scan capped at 20 times `sample_size` rows. A table that has never been analyzed has no estimate, and a stale estimate can return too few rows; in both cases that label falls back to the first rows, and its `sample` field says `first`.
 
 Parameters are passed as a JSON object and referenced as `$name` in Cypher:
 
@@ -194,7 +194,7 @@ Parameters are passed as a JSON object and referenced as `$name` in Cypher:
 
 Suggestions are skipped when an index on the label table already covers the filter, even if the planner still chose a sequential scan (on a small table it often will). The SQL is returned as text for you to review; the server never runs it, and in read-only mode it could not. Run it with a role that owns the table. `CONCURRENTLY` avoids blocking writes but cannot run inside a transaction block; drop the keyword if your tool wraps statements in a transaction. `describe_graph` lists the indexes that exist on each label, so you can check the result.
 
-The plan is read as text, so the advice follows AGE 1.7 on PostgreSQL 17, which the tests capture. Filters passed to functions, such as `STARTS WITH`, get no suggestion because a B-tree index would not help them.
+The plan is read as text, so the advice follows AGE 1.7 on PostgreSQL 17, which the tests capture. Only comparisons with a constant or a parameter count; comparisons between two properties and filters passed to functions, such as `STARTS WITH`, get no suggestion because a B-tree index would not help them.
 
 ## Prompts and resources
 

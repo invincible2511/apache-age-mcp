@@ -322,6 +322,7 @@ describe("describe_graph", () => {
         property_keys: { born: ["number"], name: ["string"], tags: ["list"] },
         sampled_rows: 2,
         optional_keys: ["born", "tags"],
+        sample: "first",
         indexes: [{ name: "Person_pkey", definition: personPkey }],
       },
     ]);
@@ -332,6 +333,7 @@ describe("describe_graph", () => {
         property_keys: { since: ["number"] },
         sampled_rows: 1,
         optional_keys: [],
+        sample: "first",
         endpoints: [{ from: "Person", to: "Person", sampled: 1 }],
         indexes: [],
       },
@@ -344,36 +346,63 @@ describe("describe_graph", () => {
     expect(db.calls.every((call) => call.session.readOnly)).toBe(true);
   });
 
-  it("samples randomly with TABLESAMPLE when the planner has an estimate", async () => {
+  it("samples randomly with a bounded TABLESAMPLE and falls back to the first rows when it comes back short", async () => {
+    const rows = (n: number) => Array.from({ length: n }, (_, i) => ({ properties: `{"i": ${i}}` }));
     const db = new FakeDatabase([
       [{ graphid: "16000" }],
       [
         { name: "Person", kind: "v", schema: "g", table: "Person", estimate: 1000 },
         { name: "Fresh", kind: "v", schema: "g", table: "Fresh", estimate: -1 },
+        // Stale high estimate: the table has shrunk, so the sample finds nothing.
+        { name: "Stale", kind: "v", schema: "g", table: "Stale", estimate: 5000 },
+        // Stale low estimate: the table has grown; the percentage hits 100 and the scan cap bounds the work.
+        { name: "Grown", kind: "v", schema: "g", table: "Grown", estimate: 1 },
         { name: "KNOWS", kind: "e", schema: "g", table: "KNOWS", estimate: 400 },
       ],
       [],
-      [{ properties: '{"name": "A"}' }],
+      rows(2),
+      rows(1),
       [],
-      [{ properties: "{}" }],
+      rows(1),
+      rows(2),
+      rows(2),
       [],
     ] as unknown as unknown[][][]);
     const c = await connect(db);
-    const result = await call(c, "describe_graph", { graph: "g", sample_size: 10, exact_counts: false, sample: "random" });
-    expect(result.json.sample).toBe("random");
+    const result = await call(c, "describe_graph", { graph: "g", sample_size: 2, exact_counts: false, sample: "random" });
+    const random = (table: string, percent: number) =>
+      `FROM (SELECT * FROM ONLY "g"."${table}" TABLESAMPLE BERNOULLI (${percent}) LIMIT 40) s ORDER BY random()`;
     expect(db.calls.map((call) => call.sql).slice(3)).toEqual([
-      'SELECT properties FROM ONLY "g"."Person" TABLESAMPLE BERNOULLI (2) ORDER BY random() LIMIT $1',
+      `SELECT properties ${random("Person", 1.4)} LIMIT $1`,
       'SELECT properties FROM ONLY "g"."Fresh" LIMIT $1',
-      'SELECT properties FROM ONLY "g"."KNOWS" TABLESAMPLE BERNOULLI (5) ORDER BY random() LIMIT $1',
-      expect.stringContaining('FROM (SELECT start_id, end_id FROM ONLY "g"."KNOWS" TABLESAMPLE BERNOULLI (5) ORDER BY random() LIMIT $2) e'),
+      `SELECT properties ${random("Stale", 0.28)} LIMIT $1`,
+      'SELECT properties FROM ONLY "g"."Stale" LIMIT $1',
+      `SELECT properties ${random("Grown", 100)} LIMIT $1`,
+      `SELECT properties ${random("KNOWS", 3.5)} LIMIT $1`,
+      expect.stringContaining(`FROM (SELECT start_id, end_id ${random("KNOWS", 3.5)} LIMIT $2) e`),
     ]);
-    expect(db.calls[6]!.params).toEqual(["16000", 10]);
-    expect(result.json.vertex_labels.map((l: { sampled_rows: number }) => l.sampled_rows)).toEqual([1, 0]);
+    expect(db.calls[9]!.params).toEqual(["16000", 2]);
+    expect(result.json.sample).toBe("random");
+    expect(
+      [...result.json.vertex_labels, ...result.json.edge_labels].map((l: { label: string; sample: string; sampled_rows: number }) => [
+        l.label,
+        l.sample,
+        l.sampled_rows,
+      ]),
+    ).toEqual([
+      ["Person", "random", 2],
+      ["Fresh", "first", 1],
+      ["Stale", "first", 1],
+      ["Grown", "random", 2],
+      ["KNOWS", "random", 2],
+    ]);
   });
 
-  it("caps the sampling percentage and keeps tiny percentages valid SQL", () => {
-    expect(sampleClause('"g"."T"', "random", 100, 50, "$1")).toBe('FROM ONLY "g"."T" TABLESAMPLE BERNOULLI (100) ORDER BY random() LIMIT $1');
-    expect(sampleClause('"g"."T"', "random", 1, 2e12, "$1")).toBe('FROM ONLY "g"."T" TABLESAMPLE BERNOULLI (1e-10) ORDER BY random() LIMIT $1');
+  it("bounds the sampling percentage", () => {
+    const random = (percent: number, cap: number) =>
+      `FROM (SELECT * FROM ONLY "g"."T" TABLESAMPLE BERNOULLI (${percent}) LIMIT ${cap}) s ORDER BY random() LIMIT $1`;
+    expect(sampleClause('"g"."T"', "random", 100, 50, "$1")).toBe(random(100, 2000));
+    expect(sampleClause('"g"."T"', "random", 1, 2e12, "$1")).toBe(random(0.001, 20));
     expect(sampleClause('"g"."T"', "random", 1, 0, "$1")).toBe('FROM ONLY "g"."T" LIMIT $1');
     expect(sampleClause('"g"."T"', "first", 1, 1000, "$1")).toBe('FROM ONLY "g"."T" LIMIT $1');
   });
@@ -412,7 +441,7 @@ describe("instructions, prompts and resources", () => {
     expect(message.content).toMatchObject({ type: "text", text: expect.stringContaining('describe_graph for "movies"') });
   });
 
-  it("returns no completions when the database fails", async () => {
+  it("returns no completions and no resources when the database fails", async () => {
     const db: Database = {
       async withSession() {
         throw new Error("connection refused");
@@ -422,6 +451,8 @@ describe("instructions, prompts and resources", () => {
     const c = await connect(db);
     const completion = await c.complete({ ref: { type: "ref/prompt", name: "explore_graph" }, argument: { name: "graph", value: "" } });
     expect(completion.completion.values).toEqual([]);
+    expect((await c.listResources()).resources).toEqual([]);
+    expect((await c.listResourceTemplates()).resourceTemplates).toHaveLength(1);
   });
 
   it("lists graph schema resources and reads one with estimated counts", async () => {
@@ -449,7 +480,7 @@ describe("instructions, prompts and resources", () => {
     const schema = JSON.parse((contents[0] as { text: string }).text);
     expect(schema).toMatchObject({
       graph: "movies",
-      vertex_labels: [{ label: "Person", count: 12, property_keys: { name: ["string"] }, sampled_rows: 1, optional_keys: [], indexes: [] }],
+      vertex_labels: [{ label: "Person", count: 12, property_keys: { name: ["string"] }, sampled_rows: 1, optional_keys: [], sample: "first", indexes: [] }],
     });
     expect(db.calls.some((call) => call.sql.includes("count(*)"))).toBe(false);
     expect(db.calls.every((call) => call.session.readOnly)).toBe(true);
