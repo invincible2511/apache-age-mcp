@@ -36,4 +36,9 @@ Keep the tool surface small. A new tool or option should solve a problem that th
 
 1. Add the release to `CHANGELOG.md`.
 2. Set the version with `npm version X.Y.Z --no-git-tag-version`, and set both `version` fields in `server.json` to match. `node scripts/check-version.mjs` checks that they agree; CI runs it too.
-3. Commit, tag the commit `vX.Y.Z` and push the tag. The release workflow checks the tag against the versions, publishes to npm through trusted publishing (with provenance), then publishes `server.json` to the MCP Registry.
+3. Merge to `main`, tag that commit `vX.Y.Z` and push the tag. The release workflow refuses tags on commits that are not on `main`. Its `test` job checks the tag against the versions and runs lint, build and the full test suite; its `publish` job then publishes to npm through trusted publishing (with provenance) and publishes `server.json` to the MCP Registry. Re-running a failed release skips the npm step if that version is already on npm.
+
+Publishing needs two one-time settings:
+
+- On npmjs.com, under the package's settings, add a trusted publisher for GitHub Actions with organization or user `invincible2511`, repository `apache-age-mcp`, workflow filename `release.yml` and environment name `release`.
+- In the GitHub repository settings, create an environment named `release`. Restricting its deployment tags to `v*` and adding required reviewers is recommended.
