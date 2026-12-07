@@ -44,6 +44,12 @@ async function call(harness: Harness, name: string, args: Record<string, unknown
   return { isError: false as const, text, json };
 }
 
+const edgeIndexes = (label: string) =>
+  ["end_id", "start_id"].map((column) => ({
+    name: `${label}_${column}_idx`,
+    definition: `CREATE INDEX "${label}_${column}_idx" ON movies."${label}" USING btree (${column})`,
+  }));
+
 describe.skipIf(!enabled)("Apache AGE integration", () => {
   let container: StartedTestContainer | undefined;
   let url: string;
@@ -95,8 +101,18 @@ describe.skipIf(!enabled)("Apache AGE integration", () => {
     const { json, text } = await call(readOnly, "describe_graph", { graph: "movies" });
     expect(json, text).toBeDefined();
     expect(json.vertex_labels).toEqual([
-      { label: "Movie", count: 4, property_keys: { released: ["number"], tagline: ["string"], title: ["string"] } },
-      { label: "Person", count: 12, property_keys: { born: ["number"], name: ["string"] } },
+      {
+        label: "Movie",
+        count: 4,
+        property_keys: { released: ["number"], tagline: ["string"], title: ["string"] },
+        indexes: [{ name: "Movie_pkey", definition: 'CREATE UNIQUE INDEX "Movie_pkey" ON movies."Movie" USING btree (id)' }],
+      },
+      {
+        label: "Person",
+        count: 12,
+        property_keys: { born: ["number"], name: ["string"] },
+        indexes: [{ name: "Person_pkey", definition: 'CREATE UNIQUE INDEX "Person_pkey" ON movies."Person" USING btree (id)' }],
+      },
     ]);
     expect(json.edge_labels).toEqual([
       {
@@ -104,8 +120,15 @@ describe.skipIf(!enabled)("Apache AGE integration", () => {
         count: 14,
         property_keys: { roles: ["list"] },
         endpoints: [{ from: "Person", to: "Movie", sampled: 14 }],
+        indexes: edgeIndexes("ACTED_IN"),
       },
-      { label: "DIRECTED", count: 8, property_keys: {}, endpoints: [{ from: "Person", to: "Movie", sampled: 8 }] },
+      {
+        label: "DIRECTED",
+        count: 8,
+        property_keys: {},
+        endpoints: [{ from: "Person", to: "Movie", sampled: 8 }],
+        indexes: edgeIndexes("DIRECTED"),
+      },
     ]);
   });
 
@@ -267,6 +290,65 @@ describe.skipIf(!enabled)("Apache AGE integration", () => {
     });
     expect(analyzed.json, analyzed.text).toBeDefined();
     expect(analyzed.json.plan).toContain("actual");
+    // The analyzed plan has a filtered scan of Person, so it comes with advice.
+    expect(analyzed.json.index_suggestions).toEqual([
+      expect.objectContaining({ label: "Person", property: "name", kind: "btree" }),
+    ]);
+  });
+
+  it("suggests indexes for filtered scans and stops once they exist", async () => {
+    const admin = new pg.Client({ connectionString: url });
+    await admin.connect();
+    try {
+      await admin.query(`LOAD 'age'; SET search_path = ag_catalog, "$user", public;`);
+      await admin.query(
+        "SELECT * FROM cypher('mcp_scratch', $$ UNWIND range(1, 500) AS i CREATE (:Gadget {serial: 'g' + toString(i), size: i}) $$) AS (r agtype)",
+      );
+      await admin.query('ANALYZE mcp_scratch."Gadget"');
+
+      const equality = { graph: "mcp_scratch", query: "MATCH (g:Gadget) WHERE g.serial = 'g42' RETURN g" };
+      const containment = { graph: "mcp_scratch", query: "MATCH (g:Gadget {size: 7}) RETURN g" };
+      const before = await call(readOnly, "explain_cypher", equality);
+      expect(before.json, before.text).toBeDefined();
+      expect(before.json.index_suggestions).toEqual([
+        {
+          label: "Gadget",
+          property: "serial",
+          kind: "btree",
+          sql: `CREATE INDEX CONCURRENTLY ON "mcp_scratch"."Gadget" USING btree (ag_catalog.agtype_access_operator(VARIADIC ARRAY[properties, '"serial"'::ag_catalog.agtype]));`,
+        },
+      ]);
+      const map = await call(readOnly, "explain_cypher", containment);
+      expect(map.json.index_suggestions).toEqual([
+        { label: "Gadget", property: "size", kind: "gin", sql: 'CREATE INDEX CONCURRENTLY ON "mcp_scratch"."Gadget" USING gin (properties);' },
+      ]);
+
+      // The server only returns the SQL; an administrator runs it, here on a fresh session without AGE's search_path.
+      const fresh = new pg.Client({ connectionString: url });
+      await fresh.connect();
+      try {
+        await fresh.query(before.json.index_suggestions[0].sql);
+        await fresh.query(map.json.index_suggestions[0].sql);
+      } finally {
+        await fresh.end();
+      }
+      await admin.query('ANALYZE mcp_scratch."Gadget"');
+
+      const after = await call(readOnly, "explain_cypher", equality);
+      expect(after.json.index_suggestions).toEqual([]);
+      expect(after.json.plan).toMatch(/Index Scan|Bitmap Index Scan/);
+      expect((await call(readOnly, "explain_cypher", containment)).json.index_suggestions).toEqual([]);
+
+      const { json } = await call(readOnly, "describe_graph", { graph: "mcp_scratch" });
+      const gadget = json.vertex_labels.find((l: { label: string }) => l.label === "Gadget");
+      const definitions = gadget.indexes.map((i: { definition: string }) => i.definition);
+      expect(definitions).toContainEqual(
+        expect.stringContaining(`USING btree (agtype_access_operator(VARIADIC ARRAY[properties, '"serial"'::agtype]))`),
+      );
+      expect(definitions).toContainEqual(expect.stringContaining("USING gin (properties)"));
+    } finally {
+      await admin.end();
+    }
   });
 
   it("writes when enabled, without truncating the write", async () => {

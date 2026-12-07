@@ -21,6 +21,9 @@ const labelFields = {
   label: z.string(),
   count,
   property_keys: z.record(z.string(), z.array(z.string())).describe("Property key to the JSON types seen in the sample."),
+  indexes: z
+    .array(z.looseObject({ name: z.string(), definition: z.string() }))
+    .describe("Indexes on the label's table, as pg_get_indexdef prints them."),
 };
 
 export const describeGraphOutput = z.looseObject({
@@ -58,4 +61,14 @@ export const explainCypherOutput = z.looseObject({
   sql: z.string(),
   analyzed: z.boolean(),
   plan: z.string(),
+  index_suggestions: z
+    .array(
+      z.looseObject({
+        label: z.string(),
+        property: z.string(),
+        kind: z.enum(["btree", "gin"]),
+        sql: z.string().describe("For the database owner to review and run; the server never executes it."),
+      }),
+    )
+    .describe("Indexes that could replace sequential scans filtered on a property."),
 });

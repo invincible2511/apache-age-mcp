@@ -12,6 +12,7 @@ import {
 } from "./cypher.js";
 import type { Database, Session } from "./db.js";
 import { UserError } from "./errors.js";
+import { suggestIndexes, type ExistingIndex, type LabelTable } from "./indexes.js";
 
 export interface ToolContext {
   db: Database;
@@ -72,17 +73,22 @@ export async function describeGraph({ db }: ToolContext, args: DescribeGraphArgs
       [graphId, DEFAULT_LABELS],
     );
 
+    const { indexes } = await loadLabelIndexes(session, graph);
+
     const vertexLabels = [];
     const edgeLabels = [];
     for (const label of labels) {
       const table = `${quoteIdent(label.schema)}.${quoteIdent(label.table)}`;
       const count = exactCounts ? await exactCount(session, table) : label.estimate >= 0 ? Math.round(label.estimate) : null;
       const propertyKeys = await samplePropertyKeys(session, table, sampleSize);
+      const labelIndexes = indexes
+        .filter((index) => index.label === label.name)
+        .map(({ name, definition }) => ({ name, definition }));
       if (label.kind === "v") {
-        vertexLabels.push({ label: label.name, count, property_keys: propertyKeys });
+        vertexLabels.push({ label: label.name, count, property_keys: propertyKeys, indexes: labelIndexes });
       } else {
         const endpoints = await sampleEndpoints(session, table, graphId, sampleSize);
-        edgeLabels.push({ label: label.name, count, property_keys: propertyKeys, endpoints });
+        edgeLabels.push({ label: label.name, count, property_keys: propertyKeys, endpoints, indexes: labelIndexes });
       }
     }
 
@@ -94,6 +100,38 @@ export async function describeGraph({ db }: ToolContext, args: DescribeGraphArgs
       edge_labels: edgeLabels,
     };
   });
+}
+
+/** The graph's label tables and every index on them, in one catalog query. */
+async function loadLabelIndexes(session: Session, graph: string) {
+  const { rows } = await session.query<{
+    label: string;
+    schema: string;
+    table: string;
+    name: string | null;
+    definition: string | null;
+  }>(
+    `SELECT l.name::text AS label, n.nspname::text AS schema, c.relname::text AS table,
+            ic.relname::text AS name, pg_catalog.pg_get_indexdef(i.indexrelid) AS definition
+       FROM ag_catalog.ag_label l
+       JOIN ag_catalog.ag_graph g ON g.graphid = l.graph
+       JOIN pg_catalog.pg_class c ON c.oid = l.relation::oid
+       JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+       LEFT JOIN pg_catalog.pg_index i ON i.indrelid = c.oid
+       LEFT JOIN pg_catalog.pg_class ic ON ic.oid = i.indexrelid
+      WHERE g.name = $1 AND l.name::text <> ALL ($2::text[])
+      ORDER BY 1, 4`,
+    [graph, DEFAULT_LABELS],
+  );
+  const labels = new Map<string, LabelTable>();
+  const indexes: (ExistingIndex & { label: string; name: string })[] = [];
+  for (const row of rows) {
+    labels.set(row.label, { label: row.label, schema: row.schema, table: row.table });
+    if (row.name !== null && row.definition !== null) {
+      indexes.push({ label: row.label, table: row.table, name: row.name, definition: row.definition });
+    }
+  }
+  return { labels: [...labels.values()], indexes };
 }
 
 async function findGraphId(session: Session, graph: string): Promise<string> {
@@ -239,13 +277,22 @@ export async function explainCypher({ db, config }: ToolContext, args: ExplainCy
     withParams: args.params !== undefined,
   });
   const options = args.analyze ? "ANALYZE, BUFFERS, FORMAT TEXT" : "FORMAT TEXT";
-  const { rows } = await db.withSession({ readOnly: prepared.readOnlySession, rollback: true }, (session) =>
-    session.queryArrays(`EXPLAIN (${options}) ${sql}`, bindParams(args.params)),
+  const { plan, suggestions } = await db.withSession(
+    { readOnly: prepared.readOnlySession, rollback: true },
+    async (session) => {
+      const { rows } = await session.queryArrays(`EXPLAIN (${options}) ${sql}`, bindParams(args.params));
+      const plan = rows.map((row) => String(row[0])).join("\n");
+      // Only a filtered sequential scan can produce a suggestion, so skip the catalog query otherwise.
+      if (!/Seq Scan on /.test(plan) || !plan.includes("Filter: ")) return { plan, suggestions: [] };
+      const { labels, indexes } = await loadLabelIndexes(session, prepared.graph);
+      return { plan, suggestions: suggestIndexes(plan, labels, indexes) };
+    },
   );
   return {
     sql,
     analyzed: args.analyze ?? false,
-    plan: rows.map((row) => String(row[0])).join("\n"),
+    plan,
+    index_suggestions: suggestions,
   };
 }
 

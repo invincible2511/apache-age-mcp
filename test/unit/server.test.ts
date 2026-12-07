@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { Database, Session, SessionOptions } from "../../src/db.js";
 import { createServer } from "../../src/server.js";
 import { buildNeighborCypher } from "../../src/tools.js";
+import * as plans from "./fixtures/age-plans.js";
 
 interface Call {
   sql: string;
@@ -206,7 +207,31 @@ describe("explain_cypher", () => {
       sql: "EXPLAIN (ANALYZE, BUFFERS, FORMAT TEXT) SELECT * FROM ag_catalog.cypher('g', $cypher$MATCH (n) RETURN n$cypher$) AS (c0 agtype)",
       session: { readOnly: true, rollback: true },
     });
-    expect(result.json).toMatchObject({ analyzed: true, plan: "Function Scan on cypher\n  cost=0.00..10.00" });
+    expect(result.json).toMatchObject({ analyzed: true, plan: "Function Scan on cypher\n  cost=0.00..10.00", index_suggestions: [] });
+    // No filtered sequential scan, so no catalog lookup.
+    expect(db.calls).toHaveLength(1);
+  });
+
+  it("suggests indexes for filtered sequential scans without running them", async () => {
+    const pkey = 'CREATE UNIQUE INDEX "Item_pkey" ON probe."Item" USING btree (id)';
+    const db = new FakeDatabase([
+      plans.whereEquals.split("\n").map((line) => [line]),
+      [{ label: "Item", schema: "probe", table: "Item", name: "Item_pkey", definition: pkey }],
+    ] as unknown as unknown[][][]);
+    const c = await connect(db);
+    const result = await call(c, "explain_cypher", { graph: "probe", query: "MATCH (n:Item) WHERE n.name = 'n5' RETURN n" });
+    expect(result.json.plan).toBe(plans.whereEquals);
+    expect(result.json.index_suggestions).toEqual([
+      {
+        label: "Item",
+        property: "name",
+        kind: "btree",
+        sql: `CREATE INDEX CONCURRENTLY ON "probe"."Item" USING btree (ag_catalog.agtype_access_operator(VARIADIC ARRAY[properties, '"name"'::ag_catalog.agtype]));`,
+      },
+    ]);
+    expect(db.calls).toHaveLength(2);
+    expect(db.calls[1]!.params).toEqual(["probe", ["_ag_label_vertex", "_ag_label_edge"]]);
+    expect(db.calls.every((call) => !call.sql.includes("CREATE INDEX") && call.session.rollback)).toBe(true);
   });
 
   it("rejects writes in read-only mode", async () => {
@@ -269,12 +294,17 @@ describe("describe_graph", () => {
     expect(result.text).toContain("Available graphs: movies");
   });
 
-  it("summarises labels, counts, property keys and endpoints", async () => {
+  it("summarises labels, counts, property keys, endpoints and indexes", async () => {
+    const personPkey = 'CREATE UNIQUE INDEX "Person_pkey" ON g."Person" USING btree (id)';
     const db = new FakeDatabase([
       [{ graphid: "16000" }],
       [
         { name: "Person", kind: "v", schema: "g", table: "Person", estimate: -1 },
         { name: "KNOWS", kind: "e", schema: "g", table: "KNOWS", estimate: -1 },
+      ],
+      [
+        { label: "KNOWS", schema: "g", table: "KNOWS", name: null, definition: null },
+        { label: "Person", schema: "g", table: "Person", name: "Person_pkey", definition: personPkey },
       ],
       [{ count: "2" }],
       [{ properties: '{"name": "A", "born": 1964}' }, { properties: '{"name": "B", "tags": ["x"]}' }],
@@ -286,12 +316,25 @@ describe("describe_graph", () => {
     const result = await call(c, "describe_graph", { graph: "g", sample_size: 10 });
 
     expect(result.json.vertex_labels).toEqual([
-      { label: "Person", count: 2, property_keys: { born: ["number"], name: ["string"], tags: ["list"] } },
+      {
+        label: "Person",
+        count: 2,
+        property_keys: { born: ["number"], name: ["string"], tags: ["list"] },
+        indexes: [{ name: "Person_pkey", definition: personPkey }],
+      },
     ]);
     expect(result.json.edge_labels).toEqual([
-      { label: "KNOWS", count: 1, property_keys: { since: ["number"] }, endpoints: [{ from: "Person", to: "Person", sampled: 1 }] },
+      {
+        label: "KNOWS",
+        count: 1,
+        property_keys: { since: ["number"] },
+        endpoints: [{ from: "Person", to: "Person", sampled: 1 }],
+        indexes: [],
+      },
     ]);
-    expect(db.calls[2]!.sql).toBe('SELECT count(*)::text AS count FROM ONLY "g"."Person"');
+    expect(db.calls[2]!.sql).toContain("pg_get_indexdef");
+    expect(db.calls[2]!.params).toEqual(["g", ["_ag_label_vertex", "_ag_label_edge"]]);
+    expect(db.calls[3]!.sql).toBe('SELECT count(*)::text AS count FROM ONLY "g"."Person"');
     expect(db.calls.every((call) => call.session.readOnly)).toBe(true);
   });
 });
@@ -346,6 +389,7 @@ describe("instructions, prompts and resources", () => {
       [{ name: "movies", schema: "movies", vertex_labels: 1, edge_labels: 0 }],
       [{ graphid: "16000" }],
       [{ name: "Person", kind: "v", schema: "movies", table: "Person", estimate: 12 }],
+      [{ label: "Person", schema: "movies", table: "Person", name: null, definition: null }],
       [{ properties: '{"name": "A"}' }],
     ] as unknown as unknown[][][]);
     const c = await connect(db);
@@ -363,7 +407,10 @@ describe("instructions, prompts and resources", () => {
     expect(contents).toHaveLength(1);
     expect(contents[0]).toMatchObject({ uri: "age://graphs/movies/schema", mimeType: "application/json" });
     const schema = JSON.parse((contents[0] as { text: string }).text);
-    expect(schema).toMatchObject({ graph: "movies", vertex_labels: [{ label: "Person", count: 12 }] });
+    expect(schema).toMatchObject({
+      graph: "movies",
+      vertex_labels: [{ label: "Person", count: 12, property_keys: { name: ["string"] }, indexes: [] }],
+    });
     expect(db.calls.some((call) => call.sql.includes("count(*)"))).toBe(false);
     expect(db.calls.every((call) => call.session.readOnly)).toBe(true);
   });
