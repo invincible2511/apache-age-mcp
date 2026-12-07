@@ -105,12 +105,16 @@ describe.skipIf(!enabled)("Apache AGE integration", () => {
         label: "Movie",
         count: 4,
         property_keys: { released: ["number"], tagline: ["string"], title: ["string"] },
+        sampled_rows: 4,
+        optional_keys: [],
         indexes: [{ name: "Movie_pkey", definition: 'CREATE UNIQUE INDEX "Movie_pkey" ON movies."Movie" USING btree (id)' }],
       },
       {
         label: "Person",
         count: 12,
         property_keys: { born: ["number"], name: ["string"] },
+        sampled_rows: 12,
+        optional_keys: [],
         indexes: [{ name: "Person_pkey", definition: 'CREATE UNIQUE INDEX "Person_pkey" ON movies."Person" USING btree (id)' }],
       },
     ]);
@@ -119,6 +123,8 @@ describe.skipIf(!enabled)("Apache AGE integration", () => {
         label: "ACTED_IN",
         count: 14,
         property_keys: { roles: ["list"] },
+        sampled_rows: 14,
+        optional_keys: [],
         endpoints: [{ from: "Person", to: "Movie", sampled: 14 }],
         indexes: edgeIndexes("ACTED_IN"),
       },
@@ -126,6 +132,8 @@ describe.skipIf(!enabled)("Apache AGE integration", () => {
         label: "DIRECTED",
         count: 8,
         property_keys: {},
+        sampled_rows: 8,
+        optional_keys: [],
         endpoints: [{ from: "Person", to: "Movie", sampled: 8 }],
         indexes: edgeIndexes("DIRECTED"),
       },
@@ -136,6 +144,32 @@ describe.skipIf(!enabled)("Apache AGE integration", () => {
     const { json } = await call(readOnly, "describe_graph", { graph: "movies", exact_counts: false, sample_size: 1 });
     expect(json.counts).toContain("estimate");
     expect(json.vertex_labels).toHaveLength(2);
+  });
+
+  it("samples randomly once the planner has statistics", async () => {
+    // movies has never been analyzed, so random sampling falls back to the first rows.
+    const fallback = await call(readOnly, "describe_graph", { graph: "movies", sample: "random" });
+    const first = await call(readOnly, "describe_graph", { graph: "movies" });
+    expect(fallback.json, fallback.text).toMatchObject({ sample: "random", vertex_labels: first.json.vertex_labels });
+
+    const admin = new pg.Client({ connectionString: url });
+    await admin.connect();
+    try {
+      await admin.query(`LOAD 'age'; SET search_path = ag_catalog, "$user", public;`);
+      await admin.query(
+        "SELECT * FROM cypher('mcp_scratch', $$ UNWIND range(1, 2000) AS i CREATE (:Sampled {i: i, odd: CASE WHEN i % 2 = 1 THEN true ELSE null END}) $$) AS (r agtype)",
+      );
+      await admin.query('ANALYZE mcp_scratch."Sampled"');
+    } finally {
+      await admin.end();
+    }
+    const { json, text } = await call(readOnly, "describe_graph", { graph: "mcp_scratch", sample: "random", sample_size: 50 });
+    expect(json, text).toBeDefined();
+    const sampled = json.vertex_labels.find((l: { label: string }) => l.label === "Sampled");
+    expect(sampled.sampled_rows).toBeGreaterThan(0);
+    expect(sampled.sampled_rows).toBeLessThanOrEqual(50);
+    expect(sampled.property_keys).toEqual({ i: ["number"], odd: ["boolean"] });
+    expect(sampled.optional_keys).toEqual(["odd"]);
   });
 
   it("serves the graph schema as a resource matching describe_graph", async () => {

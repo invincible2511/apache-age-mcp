@@ -41,10 +41,13 @@ export async function listGraphs({ db }: ToolContext) {
   });
 }
 
+export type SampleMethod = "first" | "random";
+
 export interface DescribeGraphArgs {
   graph: string;
   sampleSize?: number;
   exactCounts?: boolean;
+  sample?: SampleMethod;
 }
 
 interface LabelRow {
@@ -59,6 +62,7 @@ export async function describeGraph({ db }: ToolContext, args: DescribeGraphArgs
   const graph = assertGraphName(args.graph);
   const sampleSize = args.sampleSize ?? 100;
   const exactCounts = args.exactCounts ?? true;
+  const sample = args.sample ?? "first";
 
   return db.withSession({ readOnly: true }, async (session) => {
     const graphId = await findGraphId(session, graph);
@@ -80,15 +84,27 @@ export async function describeGraph({ db }: ToolContext, args: DescribeGraphArgs
     for (const label of labels) {
       const table = `${quoteIdent(label.schema)}.${quoteIdent(label.table)}`;
       const count = exactCounts ? await exactCount(session, table) : label.estimate >= 0 ? Math.round(label.estimate) : null;
-      const propertyKeys = await samplePropertyKeys(session, table, sampleSize);
+      const { sampledRows, propertyKeys, optionalKeys } = await samplePropertyKeys(
+        session,
+        sampleClause(table, sample, sampleSize, label.estimate, "$1"),
+        sampleSize,
+      );
+      const summary = {
+        label: label.name,
+        count,
+        property_keys: propertyKeys,
+        sampled_rows: sampledRows,
+        optional_keys: optionalKeys,
+      };
       const labelIndexes = indexes
         .filter((index) => index.label === label.name)
         .map(({ name, definition }) => ({ name, definition }));
       if (label.kind === "v") {
-        vertexLabels.push({ label: label.name, count, property_keys: propertyKeys, indexes: labelIndexes });
+        vertexLabels.push({ ...summary, indexes: labelIndexes });
       } else {
-        const endpoints = await sampleEndpoints(session, table, graphId, sampleSize);
-        edgeLabels.push({ label: label.name, count, property_keys: propertyKeys, endpoints, indexes: labelIndexes });
+        const from = sampleClause(table, sample, sampleSize, label.estimate, "$2");
+        const endpoints = await sampleEndpoints(session, from, graphId, sampleSize);
+        edgeLabels.push({ ...summary, endpoints, indexes: labelIndexes });
       }
     }
 
@@ -96,6 +112,7 @@ export async function describeGraph({ db }: ToolContext, args: DescribeGraphArgs
       graph,
       counts: exactCounts ? "exact" : "planner estimate (null if the table was never analyzed)",
       sampled_rows_per_label: sampleSize,
+      sample,
       vertex_labels: vertexLabels,
       edge_labels: edgeLabels,
     };
@@ -160,29 +177,46 @@ function typeOf(value: AgValue): string {
   return typeof value;
 }
 
-async function samplePropertyKeys(session: Session, table: string, limit: number) {
-  const { rows } = await session.query<{ properties: string | null }>(
-    `SELECT properties FROM ONLY ${table} LIMIT $1`,
-    [limit],
-  );
-  const keys = new Map<string, Set<string>>();
+/**
+ * The FROM ... LIMIT tail of a sample query. A random sample uses TABLESAMPLE BERNOULLI
+ * with a percentage aimed at about twice the rows needed, so it stays cheap on large
+ * tables, then shuffles and cuts. Without a planner estimate it reads the first rows.
+ */
+export function sampleClause(table: string, method: SampleMethod, size: number, estimate: number, limitParam: string): string {
+  if (method === "random" && estimate > 0) {
+    // Inlined rather than bound: it is computed here from numbers, never taken from input.
+    const percent = Math.min(100, (200 * size) / estimate);
+    return `FROM ONLY ${table} TABLESAMPLE BERNOULLI (${percent}) ORDER BY random() LIMIT ${limitParam}`;
+  }
+  return `FROM ONLY ${table} LIMIT ${limitParam}`;
+}
+
+async function samplePropertyKeys(session: Session, from: string, limit: number) {
+  const { rows } = await session.query<{ properties: string | null }>(`SELECT properties ${from}`, [limit]);
+  const keys = new Map<string, { types: Set<string>; seen: number }>();
   for (const row of rows) {
     const properties = parseAgtype(row.properties);
     if (typeof properties !== "object" || properties === null || Array.isArray(properties)) continue;
     for (const [key, value] of Object.entries(properties)) {
-      const types = keys.get(key) ?? new Set<string>();
-      types.add(typeOf(value));
-      keys.set(key, types);
+      const entry = keys.get(key) ?? { types: new Set<string>(), seen: 0 };
+      entry.types.add(typeOf(value));
+      entry.seen++;
+      keys.set(key, entry);
     }
   }
-  return Object.fromEntries([...keys].sort(([a], [b]) => a.localeCompare(b)).map(([key, types]) => [key, [...types].sort()]));
+  const sorted = [...keys].sort(([a], [b]) => a.localeCompare(b));
+  return {
+    sampledRows: rows.length,
+    propertyKeys: Object.fromEntries(sorted.map(([key, { types }]) => [key, [...types].sort()])),
+    optionalKeys: sorted.filter(([, { seen }]) => seen < rows.length).map(([key]) => key),
+  };
 }
 
 // A graphid keeps the label id in its top 16 bits (AGE's ENTRY_ID_BITS = 48).
-async function sampleEndpoints(session: Session, table: string, graphId: string, limit: number) {
+async function sampleEndpoints(session: Session, from: string, graphId: string, limit: number) {
   const { rows } = await session.query<{ from: string; to: string; sampled: number }>(
     `SELECT sl.name::text AS "from", el.name::text AS "to", count(*)::int AS sampled
-       FROM (SELECT start_id, end_id FROM ONLY ${table} LIMIT $2) e
+       FROM (SELECT start_id, end_id ${from}) e
        JOIN ag_catalog.ag_label sl ON sl.graph = $1 AND sl.id = (e.start_id::text::bigint >> 48)::int
        JOIN ag_catalog.ag_label el ON el.graph = $1 AND el.id = (e.end_id::text::bigint >> 48)::int
       GROUP BY 1, 2

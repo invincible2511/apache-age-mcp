@@ -21,6 +21,8 @@ const labelFields = {
   label: z.string(),
   count,
   property_keys: z.record(z.string(), z.array(z.string())).describe("Property key to the JSON types seen in the sample."),
+  sampled_rows: z.number().describe("Rows actually read for property_keys."),
+  optional_keys: z.array(z.string()).describe("Keys missing from at least one sampled row."),
   indexes: z
     .array(z.looseObject({ name: z.string(), definition: z.string() }))
     .describe("Indexes on the label's table, as pg_get_indexdef prints them."),
@@ -30,6 +32,7 @@ export const describeGraphOutput = z.looseObject({
   graph: z.string(),
   counts: z.string(),
   sampled_rows_per_label: z.number(),
+  sample: z.enum(["first", "random"]),
   vertex_labels: z.array(z.looseObject(labelFields)),
   edge_labels: z.array(
     z.looseObject({

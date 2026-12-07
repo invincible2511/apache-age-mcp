@@ -3,7 +3,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Database, Session, SessionOptions } from "../../src/db.js";
 import { createServer } from "../../src/server.js";
-import { buildNeighborCypher } from "../../src/tools.js";
+import { buildNeighborCypher, sampleClause } from "../../src/tools.js";
 import * as plans from "./fixtures/age-plans.js";
 
 interface Call {
@@ -320,6 +320,8 @@ describe("describe_graph", () => {
         label: "Person",
         count: 2,
         property_keys: { born: ["number"], name: ["string"], tags: ["list"] },
+        sampled_rows: 2,
+        optional_keys: ["born", "tags"],
         indexes: [{ name: "Person_pkey", definition: personPkey }],
       },
     ]);
@@ -328,6 +330,8 @@ describe("describe_graph", () => {
         label: "KNOWS",
         count: 1,
         property_keys: { since: ["number"] },
+        sampled_rows: 1,
+        optional_keys: [],
         endpoints: [{ from: "Person", to: "Person", sampled: 1 }],
         indexes: [],
       },
@@ -335,7 +339,43 @@ describe("describe_graph", () => {
     expect(db.calls[2]!.sql).toContain("pg_get_indexdef");
     expect(db.calls[2]!.params).toEqual(["g", ["_ag_label_vertex", "_ag_label_edge"]]);
     expect(db.calls[3]!.sql).toBe('SELECT count(*)::text AS count FROM ONLY "g"."Person"');
+    expect(db.calls[4]!.sql).toBe('SELECT properties FROM ONLY "g"."Person" LIMIT $1');
+    expect(result.json.sample).toBe("first");
     expect(db.calls.every((call) => call.session.readOnly)).toBe(true);
+  });
+
+  it("samples randomly with TABLESAMPLE when the planner has an estimate", async () => {
+    const db = new FakeDatabase([
+      [{ graphid: "16000" }],
+      [
+        { name: "Person", kind: "v", schema: "g", table: "Person", estimate: 1000 },
+        { name: "Fresh", kind: "v", schema: "g", table: "Fresh", estimate: -1 },
+        { name: "KNOWS", kind: "e", schema: "g", table: "KNOWS", estimate: 400 },
+      ],
+      [],
+      [{ properties: '{"name": "A"}' }],
+      [],
+      [{ properties: "{}" }],
+      [],
+    ] as unknown as unknown[][][]);
+    const c = await connect(db);
+    const result = await call(c, "describe_graph", { graph: "g", sample_size: 10, exact_counts: false, sample: "random" });
+    expect(result.json.sample).toBe("random");
+    expect(db.calls.map((call) => call.sql).slice(3)).toEqual([
+      'SELECT properties FROM ONLY "g"."Person" TABLESAMPLE BERNOULLI (2) ORDER BY random() LIMIT $1',
+      'SELECT properties FROM ONLY "g"."Fresh" LIMIT $1',
+      'SELECT properties FROM ONLY "g"."KNOWS" TABLESAMPLE BERNOULLI (5) ORDER BY random() LIMIT $1',
+      expect.stringContaining('FROM (SELECT start_id, end_id FROM ONLY "g"."KNOWS" TABLESAMPLE BERNOULLI (5) ORDER BY random() LIMIT $2) e'),
+    ]);
+    expect(db.calls[6]!.params).toEqual(["16000", 10]);
+    expect(result.json.vertex_labels.map((l: { sampled_rows: number }) => l.sampled_rows)).toEqual([1, 0]);
+  });
+
+  it("caps the sampling percentage and keeps tiny percentages valid SQL", () => {
+    expect(sampleClause('"g"."T"', "random", 100, 50, "$1")).toBe('FROM ONLY "g"."T" TABLESAMPLE BERNOULLI (100) ORDER BY random() LIMIT $1');
+    expect(sampleClause('"g"."T"', "random", 1, 2e12, "$1")).toBe('FROM ONLY "g"."T" TABLESAMPLE BERNOULLI (1e-10) ORDER BY random() LIMIT $1');
+    expect(sampleClause('"g"."T"', "random", 1, 0, "$1")).toBe('FROM ONLY "g"."T" LIMIT $1');
+    expect(sampleClause('"g"."T"', "first", 1, 1000, "$1")).toBe('FROM ONLY "g"."T" LIMIT $1');
   });
 });
 
@@ -409,7 +449,7 @@ describe("instructions, prompts and resources", () => {
     const schema = JSON.parse((contents[0] as { text: string }).text);
     expect(schema).toMatchObject({
       graph: "movies",
-      vertex_labels: [{ label: "Person", count: 12, property_keys: { name: ["string"] }, indexes: [] }],
+      vertex_labels: [{ label: "Person", count: 12, property_keys: { name: ["string"] }, sampled_rows: 1, optional_keys: [], indexes: [] }],
     });
     expect(db.calls.some((call) => call.sql.includes("count(*)"))).toBe(false);
     expect(db.calls.every((call) => call.session.readOnly)).toBe(true);

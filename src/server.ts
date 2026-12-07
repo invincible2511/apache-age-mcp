@@ -117,7 +117,8 @@ export function createServer(context: ToolContext): McpServer {
       title: "Describe graph",
       description:
         "Describe a graph's schema: vertex and edge labels, row counts, property keys with their JSON types " +
-        "(from a sample of rows), and which vertex labels each edge label connects. Call this before writing Cypher.",
+        "(from a sample of rows, with keys missing from some rows listed as optional_keys), which vertex labels " +
+        "each edge label connects, and the indexes on each label. Call this before writing Cypher.",
       inputSchema: {
         graph,
         sample_size: z
@@ -131,12 +132,26 @@ export function createServer(context: ToolContext): McpServer {
           .boolean()
           .optional()
           .describe("Count rows exactly (default true). Set false on very large graphs to use planner estimates."),
+        sample: z
+          .enum(["first", "random"])
+          .optional()
+          .describe(
+            "Which rows to sample: the first rows of each table (default) or a random sample. " +
+              "Random sampling needs planner statistics and falls back to the first rows for tables never analyzed.",
+          ),
       },
       outputSchema: describeGraphOutput,
       annotations: readOnlyTool,
     },
     (args) =>
-      handle(() => describeGraph(context, { graph: args.graph, sampleSize: args.sample_size, exactCounts: args.exact_counts })),
+      handle(() =>
+        describeGraph(context, {
+          graph: args.graph,
+          sampleSize: args.sample_size,
+          exactCounts: args.exact_counts,
+          sample: args.sample,
+        }),
+      ),
   );
 
   server.registerTool(
