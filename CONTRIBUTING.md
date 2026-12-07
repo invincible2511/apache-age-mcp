@@ -31,3 +31,9 @@ Keep the tool surface small. A new tool or option should solve a problem that th
 - `src/schemas.ts` tool output schemas
 - `src/server.ts` MCP tool, prompt and resource registration, input schemas and server instructions
 - `src/index.ts` stdio entry point
+
+## Releasing
+
+1. Add the release to `CHANGELOG.md`.
+2. Set the version with `npm version X.Y.Z --no-git-tag-version`, and set both `version` fields in `server.json` to match. `node scripts/check-version.mjs` checks that they agree; CI runs it too.
+3. Commit, tag the commit `vX.Y.Z` and push the tag. The release workflow checks the tag against the versions, publishes to npm through trusted publishing (with provenance), then publishes `server.json` to the MCP Registry.

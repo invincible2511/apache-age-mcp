@@ -1,0 +1,58 @@
+name: Release
+
+# Publishes to npm and the MCP Registry when a version tag such as v0.2.0 is pushed.
+# npm authenticates with trusted publishing (OIDC), so no npm token is stored; the package
+# must list this repository and workflow as a trusted publisher on npmjs.com.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      MCP_PUBLISHER_VERSION: v1.8.21
+    steps:
+      - uses: actions/checkout@v7
+      # No registry-url: setup-node would write an .npmrc token placeholder that gets in the way of OIDC.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - name: Use npm 11.5.1 or later for trusted publishing
+        run: npm install -g npm@^11.5.1 && npm --version
+      - run: npm ci
+      - name: Check that the tag, package.json and server.json versions match
+        run: node scripts/check-version.mjs "$GITHUB_REF_NAME"
+      # prepublishOnly runs lint, build and the full test suite, including the integration tests against apache/age.
+      - name: Publish to npm
+        run: npm publish --provenance --access public
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+      - name: Download and verify mcp-publisher
+        run: |
+          set -euo pipefail
+          archive="mcp-publisher_linux_amd64.tar.gz"
+          base_url="https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}"
+          curl --fail --location --silent --show-error --output "$archive" "$base_url/$archive"
+          curl --fail --location --silent --show-error --output "$archive.sigstore.json" "$base_url/$archive.sigstore.json"
+          cosign verify-blob \
+            --bundle "$archive.sigstore.json" \
+            --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/${MCP_PUBLISHER_VERSION}" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            "$archive"
+          tar xzf "$archive" mcp-publisher
+          rm -f "$archive" "$archive.sigstore.json"
+      - name: Publish to the MCP Registry
+        run: |
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish

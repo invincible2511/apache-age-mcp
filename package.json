@@ -1,7 +1,8 @@
 {
   "name": "apache-age-mcp",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "MCP server for exploring and querying Apache AGE graphs in PostgreSQL",
+  "mcpName": "io.github.invincible2511/apache-age-mcp",
   "keywords": [
     "mcp",
     "model-context-protocol",

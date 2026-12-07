@@ -19,6 +19,8 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - name: Check that package.json, package-lock.json and server.json versions match
+        run: node scripts/check-version.mjs
       - run: npm run lint
       - run: npm run typecheck
       - run: npm run build

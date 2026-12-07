@@ -1,0 +1,60 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.invincible2511/apache-age-mcp",
+  "title": "Apache AGE",
+  "description": "Explore and query Apache AGE graphs in PostgreSQL with Cypher, read-only by default.",
+  "repository": {
+    "url": "https://github.com/invincible2511/apache-age-mcp",
+    "source": "github"
+  },
+  "version": "0.2.0",
+  "packages": [
+    {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "apache-age-mcp",
+      "version": "0.2.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "DATABASE_URL",
+          "description": "PostgreSQL connection string for a database with the Apache AGE extension.",
+          "isRequired": true,
+          "isSecret": true,
+          "format": "string",
+          "placeholder": "postgresql://user:password@localhost:5432/postgres"
+        },
+        {
+          "name": "AGE_READ_ONLY",
+          "description": "Reject Cypher write clauses and run queries in read-only transactions. Set to false to allow writes.",
+          "isRequired": false,
+          "format": "boolean",
+          "default": "true"
+        },
+        {
+          "name": "AGE_MAX_ROWS",
+          "description": "Maximum rows returned by a query, 1 to 100000.",
+          "isRequired": false,
+          "format": "number",
+          "default": "500"
+        },
+        {
+          "name": "AGE_STATEMENT_TIMEOUT_MS",
+          "description": "statement_timeout applied to every query, in milliseconds.",
+          "isRequired": false,
+          "format": "number",
+          "default": "15000"
+        },
+        {
+          "name": "AGE_LIBRARY",
+          "description": "Library passed to LOAD on each new connection; empty to skip LOAD when AGE is preloaded.",
+          "isRequired": false,
+          "format": "string",
+          "default": "age"
+        }
+      ]
+    }
+  ]
+}

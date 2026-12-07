@@ -1,0 +1,35 @@
+// Fails unless package.json, package-lock.json and server.json agree on the version and
+// server name, and, when a tag such as v1.2.3 is given, the tag matches that version.
+//   node scripts/check-version.mjs [tag]
+import { readFileSync } from "node:fs";
+import process from "node:process";
+import { URL } from "node:url";
+
+const read = (file) => JSON.parse(readFileSync(new URL(`../${file}`, import.meta.url), "utf8"));
+const pkg = read("package.json");
+const lock = read("package-lock.json");
+const server = read("server.json");
+const npmPackage = server.packages?.find((p) => p.registryType === "npm" && p.identifier === pkg.name);
+
+const checks = [
+  ["package-lock.json version", lock.version],
+  ['package-lock.json packages[""].version', lock.packages?.[""]?.version],
+  ["server.json version", server.version],
+  ["server.json npm package version", npmPackage?.version],
+];
+const tag = process.argv[2];
+if (tag) checks.push(["tag", tag.replace(/^v/, "")]);
+
+const problems = checks
+  .filter(([, version]) => version !== pkg.version)
+  .map(([what, version]) => `${what} is ${JSON.stringify(version)}, package.json version is ${JSON.stringify(pkg.version)}`);
+if (tag && !tag.startsWith("v")) problems.push(`tag ${JSON.stringify(tag)} should look like v${pkg.version}`);
+if (server.name !== pkg.mcpName) {
+  problems.push(`server.json name ${JSON.stringify(server.name)} does not match package.json mcpName ${JSON.stringify(pkg.mcpName)}`);
+}
+
+if (problems.length > 0) {
+  process.stderr.write(`Version check failed:\n- ${problems.join("\n- ")}\n`);
+  process.exit(1);
+}
+process.stdout.write(`Versions match: ${pkg.version}${tag ? ` (tag ${tag})` : ""}\n`);
