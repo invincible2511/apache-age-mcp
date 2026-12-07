@@ -48,7 +48,10 @@ async function connect(db: Database, config = { readOnly: true, maxRows: 3 }) {
 async function call(c: Client, name: string, args: Record<string, unknown> = {}) {
   const result = await c.callTool({ name, arguments: args });
   const text = (result.content as { type: string; text: string }[])[0]!.text;
-  return { isError: result.isError === true, text, json: result.isError ? undefined : JSON.parse(text) };
+  const json = result.isError ? undefined : JSON.parse(text);
+  // Every successful call carries the same value as structured content and as JSON text.
+  expect(result.structuredContent).toEqual(json);
+  return { isError: result.isError === true, text, json };
 }
 
 afterEach(async () => {
@@ -68,8 +71,13 @@ describe("tool registration", () => {
       "run_cypher",
     ]);
     const run = tools.find((t) => t.name === "run_cypher")!;
-    expect(run.annotations).toMatchObject({ readOnlyHint: true, destructiveHint: false });
+    expect(run.annotations).toMatchObject({ readOnlyHint: true, destructiveHint: false, idempotentHint: true });
     expect(run.description).toContain("read-only");
+    for (const tool of tools) {
+      expect(tool.outputSchema, tool.name).toMatchObject({ type: "object" });
+      expect(tool.annotations, tool.name).toMatchObject({ readOnlyHint: true, idempotentHint: true, openWorldHint: false });
+    }
+    expect(tools.find((t) => t.name === "explain_cypher")!.annotations).toMatchObject({ destructiveHint: false });
   });
 
   it("marks run_cypher destructive when writes are enabled", async () => {
@@ -78,6 +86,12 @@ describe("tool registration", () => {
     expect(tools.find((t) => t.name === "run_cypher")!.annotations).toMatchObject({
       readOnlyHint: false,
       destructiveHint: true,
+      idempotentHint: false,
+    });
+    expect(tools.find((t) => t.name === "explain_cypher")!.annotations).toMatchObject({
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
     });
   });
 });

@@ -4,6 +4,13 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { formatError, isPgError, UserError } from "./errors.js";
 import {
+  describeGraphOutput,
+  explainCypherOutput,
+  listGraphsOutput,
+  runCypherOutput,
+  vertexNeighborsOutput,
+} from "./schemas.js";
+import {
   describeGraph,
   explainCypher,
   getVertexNeighbors,
@@ -38,11 +45,12 @@ const AGE_DIALECT_NOTES =
   "AGE does not support Neo4j-only syntax such as relationship type alternation [:A|B] or bare pattern predicates " +
   "(use exists((a)-[:R]->())).";
 
-function respond(value: unknown): CallToolResult {
-  return { content: [{ type: "text", text: JSON.stringify(value) }] };
+// The JSON text stays alongside structuredContent for clients that ignore outputSchema.
+function respond(value: Record<string, unknown>): CallToolResult {
+  return { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value };
 }
 
-async function handle(work: () => Promise<unknown>): Promise<CallToolResult> {
+async function handle(work: () => Promise<Record<string, unknown>>): Promise<CallToolResult> {
   try {
     return respond(await work());
   } catch (error) {
@@ -55,13 +63,14 @@ async function handle(work: () => Promise<unknown>): Promise<CallToolResult> {
 export function createServer(context: ToolContext): McpServer {
   const { readOnly, maxRows } = context.config;
   const server = new McpServer({ name: "apache-age-mcp", version });
-  const readOnlyTool = { readOnlyHint: true, openWorldHint: false } as const;
+  const readOnlyTool = { readOnlyHint: true, idempotentHint: true, openWorldHint: false } as const;
 
   server.registerTool(
     "list_graphs",
     {
       title: "List graphs",
       description: "List the Apache AGE graphs in the database with their vertex and edge label counts.",
+      outputSchema: listGraphsOutput,
       annotations: readOnlyTool,
     },
     () => handle(() => listGraphs(context)),
@@ -88,6 +97,7 @@ export function createServer(context: ToolContext): McpServer {
           .optional()
           .describe("Count rows exactly (default true). Set false on very large graphs to use planner estimates."),
       },
+      outputSchema: describeGraphOutput,
       annotations: readOnlyTool,
     },
     (args) =>
@@ -112,7 +122,8 @@ export function createServer(context: ToolContext): McpServer {
         columns,
         limit: z.number().int().min(1).max(maxRows).optional().describe(`Maximum rows to return (default and cap ${maxRows}).`),
       },
-      annotations: { readOnlyHint: readOnly, destructiveHint: !readOnly, openWorldHint: false },
+      outputSchema: runCypherOutput,
+      annotations: { readOnlyHint: readOnly, destructiveHint: !readOnly, idempotentHint: readOnly, openWorldHint: false },
     },
     (args) => handle(() => runCypher(context, args)),
   );
@@ -140,6 +151,7 @@ export function createServer(context: ToolContext): McpServer {
         edge_label: z.string().min(1).max(63).optional().describe("Only follow edges with this label."),
         limit: z.number().int().min(1).max(maxRows).optional().describe(`Maximum paths to read (default and cap ${maxRows}).`),
       },
+      outputSchema: vertexNeighborsOutput,
       annotations: readOnlyTool,
     },
     (args) =>
@@ -171,7 +183,9 @@ export function createServer(context: ToolContext): McpServer {
         columns,
         analyze: z.boolean().optional().describe("Run EXPLAIN ANALYZE (executes the query). Default false."),
       },
-      annotations: { readOnlyHint: readOnly, openWorldHint: false },
+      outputSchema: explainCypherOutput,
+      // Always rolled back, so repeating it changes nothing even when writes are enabled.
+      annotations: { readOnlyHint: readOnly, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
     (args) => handle(() => explainCypher(context, args)),
   );

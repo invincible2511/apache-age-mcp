@@ -39,7 +39,9 @@ async function call(harness: Harness, name: string, args: Record<string, unknown
   const result = await harness.client.callTool({ name, arguments: args });
   const text = (result.content as { text: string }[])[0]!.text;
   if (result.isError) return { isError: true as const, text, json: undefined };
-  return { isError: false as const, text, json: JSON.parse(text) };
+  const json = JSON.parse(text);
+  expect(result.structuredContent).toEqual(json);
+  return { isError: false as const, text, json };
 }
 
 describe.skipIf(!enabled)("Apache AGE integration", () => {
