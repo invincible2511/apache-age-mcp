@@ -243,6 +243,8 @@ Also keep in mind:
 - `get_vertex_neighbors` uses variable-length matches, which can be expensive on dense graphs. Depth is capped at 5 and the statement timeout applies.
 - Only the stdio transport is provided.
 
+Planned work, including query validation and Cypher-to-SQL conversion, is in [ROADMAP.md](ROADMAP.md).
+
 ## FAQ
 
 **How do I connect Claude to Apache AGE?**
