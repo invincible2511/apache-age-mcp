@@ -1,6 +1,8 @@
 import { createRequire } from "node:module";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { completable } from "@modelcontextprotocol/sdk/server/completable.js";
+import { McpServer, ResourceTemplate } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import type { Config } from "./config.js";
 import { z } from "zod";
 import { formatError, isPgError, UserError } from "./errors.js";
 import {
@@ -45,6 +47,29 @@ const AGE_DIALECT_NOTES =
   "AGE does not support Neo4j-only syntax such as relationship type alternation [:A|B] or bare pattern predicates " +
   "(use exists((a)-[:R]->())).";
 
+/** Sent to clients on initialize; many put it in the model's system prompt. */
+export function serverInstructions({ readOnly, maxRows }: Pick<Config, "readOnly" | "maxRows">): string {
+  return [
+    "This server queries Apache AGE graphs: openCypher running inside PostgreSQL.",
+    "",
+    "Workflow: call list_graphs to find graph names, then describe_graph for the labels, property keys, " +
+      "edge endpoints and indexes of one graph, then write Cypher for run_cypher. get_vertex_neighbors explores " +
+      "around one entity without Cypher; explain_cypher shows the plan of a slow query and suggests indexes.",
+    "",
+    "AGE's Cypher dialect differs from Neo4j's:",
+    "- No relationship type alternation such as [:A|B]. Match [r] and filter with type(r) IN ['A', 'B'], or use UNION.",
+    "- No bare pattern predicates in WHERE. Write exists((a)-[:R]->()) instead of (a)-[:R]->().",
+    "- One statement per call; no semicolon-separated scripts.",
+    "- Columns are inferred from RETURN; RETURN * needs the columns argument.",
+    "- Pass values through params and reference them as $name rather than splicing them into the query.",
+    "",
+    readOnly
+      ? "This server is read-only: CREATE, MERGE, SET, DELETE, REMOVE and DETACH are rejected."
+      : "Writes are enabled on this server: run_cypher accepts CREATE, MERGE, SET, DELETE and REMOVE.",
+    `Results are capped at ${maxRows} rows; use LIMIT, SKIP or aggregation for larger results.`,
+  ].join("\n");
+}
+
 // The JSON text stays alongside structuredContent for clients that ignore outputSchema.
 function respond(value: Record<string, unknown>): CallToolResult {
   return { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value };
@@ -62,7 +87,17 @@ async function handle(work: () => Promise<Record<string, unknown>>): Promise<Cal
 
 export function createServer(context: ToolContext): McpServer {
   const { readOnly, maxRows } = context.config;
-  const server = new McpServer({ name: "apache-age-mcp", version });
+  const server = new McpServer({ name: "apache-age-mcp", version }, { instructions: serverInstructions(context.config) });
+
+  // Completion is a convenience; a database error should not surface as a protocol error.
+  const completeGraph = async (value: string | undefined) => {
+    try {
+      const { graphs } = await listGraphs(context);
+      return graphs.map((g) => g.name).filter((name) => name.startsWith(value ?? ""));
+    } catch {
+      return [];
+    }
+  };
   const readOnlyTool = { readOnlyHint: true, idempotentHint: true, openWorldHint: false } as const;
 
   server.registerTool(
@@ -188,6 +223,64 @@ export function createServer(context: ToolContext): McpServer {
       annotations: { readOnlyHint: readOnly, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
     (args) => handle(() => explainCypher(context, args)),
+  );
+
+  server.registerPrompt(
+    "explore_graph",
+    {
+      title: "Explore a graph",
+      description: "Walk through a graph's schema and data, then suggest questions it can answer.",
+      // completable() tags the schema it is given, so each server needs its own instance.
+      argsSchema: { graph: completable(z.string().min(1).max(63).describe("Graph name to explore."), completeGraph) },
+    },
+    ({ graph: name }) => ({
+      messages: [
+        {
+          role: "user",
+          content: {
+            type: "text",
+            text: [
+              `Explore the Apache AGE graph ${JSON.stringify(name)}.`,
+              "",
+              `1. Call describe_graph for ${JSON.stringify(name)} to learn its labels, property keys, edge endpoints and indexes.`,
+              "2. Summarise the schema in a few sentences: the main entity types, how they connect and their notable properties.",
+              "3. Run two or three small run_cypher queries with LIMIT that show representative data, such as the most connected vertices or a typical path.",
+              "4. Suggest five questions this graph can answer, each with the Cypher you would run.",
+              "",
+              "Stay within AGE's Cypher dialect as described in the server instructions.",
+            ].join("\n"),
+          },
+        },
+      ],
+    }),
+  );
+
+  server.registerResource(
+    "graph_schema",
+    new ResourceTemplate("age://graphs/{graph}/schema", {
+      list: async () => {
+        const { graphs } = await listGraphs(context);
+        return {
+          resources: graphs.map((g) => ({
+            uri: `age://graphs/${g.name}/schema`,
+            name: `${g.name} schema`,
+            mimeType: "application/json",
+          })),
+        };
+      },
+      complete: { graph: completeGraph },
+    }),
+    {
+      title: "Graph schema",
+      description:
+        "The describe_graph summary of a graph with planner-estimated counts: labels, property keys, edge endpoints and indexes.",
+      mimeType: "application/json",
+    },
+    async (uri, variables) => {
+      const name = String(variables.graph);
+      const schema = await describeGraph(context, { graph: name, exactCounts: false });
+      return { contents: [{ uri: uri.href, mimeType: "application/json", text: JSON.stringify(schema) }] };
+    },
   );
 
   return server;

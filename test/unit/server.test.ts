@@ -295,3 +295,76 @@ describe("describe_graph", () => {
     expect(db.calls.every((call) => call.session.readOnly)).toBe(true);
   });
 });
+
+describe("instructions, prompts and resources", () => {
+  it("sends instructions that describe the workflow, the dialect and the mode", async () => {
+    const readOnly = await connect(new FakeDatabase());
+    const text = readOnly.getInstructions()!;
+    expect(text).toContain("list_graphs");
+    expect(text).toContain("[:A|B]");
+    expect(text).toContain("exists(");
+    expect(text).toContain("RETURN *");
+    expect(text).toContain("read-only");
+    await readOnly.close();
+
+    const writable = await connect(new FakeDatabase(), { readOnly: false, maxRows: 3 });
+    expect(writable.getInstructions()).toContain("Writes are enabled");
+  });
+
+  it("offers an explore_graph prompt with graph completion", async () => {
+    const db = new FakeDatabase([[{ name: "movies" }, { name: "music" }, { name: "social" }]] as unknown as unknown[][][]);
+    const c = await connect(db);
+    const { prompts } = await c.listPrompts();
+    expect(prompts).toEqual([
+      expect.objectContaining({ name: "explore_graph", arguments: [expect.objectContaining({ name: "graph", required: true })] }),
+    ]);
+
+    const completion = await c.complete({ ref: { type: "ref/prompt", name: "explore_graph" }, argument: { name: "graph", value: "mo" } });
+    expect(completion.completion.values).toEqual(["movies"]);
+    expect(db.calls[0]!.session).toEqual({ readOnly: true });
+
+    const prompt = await c.getPrompt({ name: "explore_graph", arguments: { graph: "movies" } });
+    const message = prompt.messages[0]!;
+    expect(message.role).toBe("user");
+    expect(message.content).toMatchObject({ type: "text", text: expect.stringContaining('describe_graph for "movies"') });
+  });
+
+  it("returns no completions when the database fails", async () => {
+    const db: Database = {
+      async withSession() {
+        throw new Error("connection refused");
+      },
+      async close() {},
+    };
+    const c = await connect(db);
+    const completion = await c.complete({ ref: { type: "ref/prompt", name: "explore_graph" }, argument: { name: "graph", value: "" } });
+    expect(completion.completion.values).toEqual([]);
+  });
+
+  it("lists graph schema resources and reads one with estimated counts", async () => {
+    const db = new FakeDatabase([
+      [{ name: "movies", schema: "movies", vertex_labels: 1, edge_labels: 0 }],
+      [{ graphid: "16000" }],
+      [{ name: "Person", kind: "v", schema: "movies", table: "Person", estimate: 12 }],
+      [{ properties: '{"name": "A"}' }],
+    ] as unknown as unknown[][][]);
+    const c = await connect(db);
+    const { resourceTemplates } = await c.listResourceTemplates();
+    expect(resourceTemplates).toEqual([
+      expect.objectContaining({ name: "graph_schema", uriTemplate: "age://graphs/{graph}/schema", mimeType: "application/json" }),
+    ]);
+
+    const { resources } = await c.listResources();
+    expect(resources).toEqual([
+      expect.objectContaining({ uri: "age://graphs/movies/schema", name: "movies schema", mimeType: "application/json" }),
+    ]);
+
+    const { contents } = await c.readResource({ uri: "age://graphs/movies/schema" });
+    expect(contents).toHaveLength(1);
+    expect(contents[0]).toMatchObject({ uri: "age://graphs/movies/schema", mimeType: "application/json" });
+    const schema = JSON.parse((contents[0] as { text: string }).text);
+    expect(schema).toMatchObject({ graph: "movies", vertex_labels: [{ label: "Person", count: 12 }] });
+    expect(db.calls.some((call) => call.sql.includes("count(*)"))).toBe(false);
+    expect(db.calls.every((call) => call.session.readOnly)).toBe(true);
+  });
+});

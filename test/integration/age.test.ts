@@ -115,6 +115,22 @@ describe.skipIf(!enabled)("Apache AGE integration", () => {
     expect(json.vertex_labels).toHaveLength(2);
   });
 
+  it("serves the graph schema as a resource matching describe_graph", async () => {
+    const { resources } = await readOnly.client.listResources();
+    expect(resources.map((r) => r.uri)).toContain("age://graphs/movies/schema");
+    const { contents } = await readOnly.client.readResource({ uri: "age://graphs/movies/schema" });
+    const { json } = await call(readOnly, "describe_graph", { graph: "movies", exact_counts: false });
+    expect(JSON.parse((contents[0] as { text: string }).text)).toEqual(json);
+  });
+
+  it("completes graph names for the explore_graph prompt", async () => {
+    const { completion } = await readOnly.client.complete({
+      ref: { type: "ref/prompt", name: "explore_graph" },
+      argument: { name: "graph", value: "mov" },
+    });
+    expect(completion.values).toEqual(["movies"]);
+  });
+
   it("reports unknown graphs", async () => {
     const result = await call(readOnly, "describe_graph", { graph: "no_such_graph" });
     expect(result.isError).toBe(true);
