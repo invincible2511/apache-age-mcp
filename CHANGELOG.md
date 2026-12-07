@@ -1,0 +1,27 @@
+# Changelog
+
+All notable changes to this project are documented here. The project follows [semantic versioning](https://semver.org/).
+
+## 0.2.0
+
+All 0.1.0 tool names, arguments and output fields are unchanged; this release only adds to them.
+
+### Added
+
+- Structured output: every tool declares an output schema and returns `structuredContent` alongside the same JSON as text.
+- Server instructions sent on connection: the recommended workflow, AGE dialect differences from Neo4j, and whether the server is read-only.
+- An `explore_graph` prompt with completion of graph names.
+- A `age://graphs/{graph}/schema` resource template with the `describe_graph` output for each graph, using planner-estimated counts.
+- `explain_cypher` returns `index_suggestions`: a B-tree expression index for compared properties or a GIN index for inline property maps, for each filtered sequential scan of a label table not already covered by an index. The SQL is returned as text and never executed.
+- `describe_graph` returns `indexes` for each label, and `sampled_rows` and `optional_keys` alongside `property_keys`.
+- `describe_graph` accepts `sample: "random"` to sample with `TABLESAMPLE BERNOULLI` instead of reading the first rows.
+- `idempotentHint` annotations on read tools; `explain_cypher` is marked non-destructive.
+- An `mcpName` in `package.json` and a `server.json` for the MCP Registry, and a release workflow that publishes to npm and the registry from a version tag.
+
+## 0.1.0
+
+Initial release.
+
+- Tools: `list_graphs`, `describe_graph`, `run_cypher`, `get_vertex_neighbors` and `explain_cypher`, over stdio.
+- Read-only by default (`AGE_READ_ONLY`), with write-clause detection and `READ ONLY` transactions, a statement timeout (`AGE_STATEMENT_TIMEOUT_MS`) and a row cap (`AGE_MAX_ROWS`).
+- agtype results, including vertices, edges and paths, converted to plain JSON.

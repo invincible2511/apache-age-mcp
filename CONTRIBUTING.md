@@ -26,6 +26,8 @@ Keep the tool surface small. A new tool or option should solve a problem that th
 - `src/agtype.ts` parses agtype text into JSON
 - `src/cypher.ts` tokenizer, write-clause detection, column inference and SQL building
 - `src/db.ts` connection pool and transaction handling
+- `src/indexes.ts` index suggestions from text query plans
 - `src/tools.ts` tool implementations
-- `src/server.ts` MCP tool registration and schemas
+- `src/schemas.ts` tool output schemas
+- `src/server.ts` MCP tool, prompt and resource registration, input schemas and server instructions
 - `src/index.ts` stdio entry point

@@ -1,6 +1,8 @@
 # apache-age-mcp: MCP server for Apache AGE
 
-An MCP server for Apache AGE: explore and query PostgreSQL graph databases with Cypher from Claude Desktop, Claude Code, Cursor and other Model Context Protocol clients. It lists your graphs, describes their schema, runs Cypher with parameters, walks a vertex's neighbourhood and shows query plans, read-only by default.
+[![npm](https://img.shields.io/npm/v/apache-age-mcp)](https://www.npmjs.com/package/apache-age-mcp)
+
+An MCP server for Apache AGE: explore and query PostgreSQL graph databases with Cypher from Claude Desktop, Claude Code, Cursor and other Model Context Protocol clients. It lists your graphs, describes their schema and indexes, runs Cypher with parameters, walks a vertex's neighbourhood, and shows query plans with index suggestions, read-only by default.
 
 ## Why
 
@@ -14,7 +16,8 @@ Results come back as `agtype` text such as `{"id": 844424930131969, "label": "Pe
 
 - it writes the `cypher()` wrapper, infers the column list from `RETURN`, and binds parameters safely;
 - it turns `agtype` (including `::vertex`, `::edge` and `::path`) into plain JSON;
-- it gives the model a schema summary to start from instead of guessing labels and property names;
+- it gives the model a schema summary to start from instead of guessing labels and property names, and tells it about AGE's dialect up front;
+- it reads query plans and points out which indexes would help;
 - it keeps the session read-only, time-limited and row-capped unless you decide otherwise.
 
 ## Use cases
@@ -22,7 +25,7 @@ Results come back as `agtype` text such as `{"id": 844424930131969, "label": "Pe
 - Ask questions about a graph in plain language and let the assistant write and run the Cypher.
 - Explore an unfamiliar AGE database: which graphs exist, which labels connect to which, what properties they carry.
 - Draft and debug Cypher for AGE, including the dialect differences from Neo4j, with real results and errors in the loop.
-- Look at the PostgreSQL plan for a slow Cypher query and decide which index to add.
+- Look at the PostgreSQL plan for a slow Cypher query and get a suggested index to add.
 - Inspect the neighbourhood of one entity (a customer, a service, a person) without writing a traversal by hand.
 
 ## Requirements
@@ -31,6 +34,16 @@ Results come back as `agtype` text such as `{"id": 844424930131969, "label": "Pe
 - PostgreSQL with the Apache AGE extension installed (`CREATE EXTENSION age;`)
 
 The integration tests run against the `apache/age:release_PG17_1.7.0` Docker image. Other AGE releases with the same catalog layout should work but are not tested.
+
+## Install
+
+The server is published on npm as [`apache-age-mcp`](https://www.npmjs.com/package/apache-age-mcp). MCP clients usually start it with `npx`, which downloads it on first use:
+
+```sh
+npx -y apache-age-mcp
+```
+
+To pin a version, use `npx -y apache-age-mcp@0.2.0`. To install it globally instead, run `npm install -g apache-age-mcp` and use `apache-age-mcp` as the command in the client configurations below.
 
 ## Quick start
 
@@ -92,6 +105,25 @@ Add the same block to `.cursor/mcp.json` in your project, or to `~/.cursor/mcp.j
 }
 ```
 
+### VS Code
+
+Add the server to `.vscode/mcp.json` in your workspace:
+
+```json
+{
+  "servers": {
+    "apache-age": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "apache-age-mcp"],
+      "env": {
+        "DATABASE_URL": "postgresql://age:age@localhost:5455/age"
+      }
+    }
+  }
+}
+```
+
 On Windows, if the client cannot start `npx`, use `"command": "cmd"` with `"args": ["/c", "npx", "-y", "apache-age-mcp"]`.
 
 ## Configuration
@@ -110,13 +142,19 @@ Every new connection runs `LOAD 'age'` (or the library named in `AGE_LIBRARY`) a
 
 ## Tools
 
-| Tool | What it does | Main arguments |
-| --- | --- | --- |
-| `list_graphs` | Lists AGE graphs with their vertex and edge label counts. | none |
-| `describe_graph` | Vertex and edge labels with row counts, property keys and their JSON types (from a sample), and which vertex labels each edge label connects. | `graph`, `sample_size` (default 100), `exact_counts` (default true) |
-| `run_cypher` | Runs one Cypher statement and returns rows as JSON. Columns are inferred from `RETURN`. | `graph`, `query`, `params`, `columns`, `limit` |
-| `get_vertex_neighbors` | Finds vertices by label and property value and returns the vertices and edges within `depth` hops. | `graph`, `label`, `property`, `value`, `depth` (1 to 5), `direction`, `edge_label`, `limit` |
-| `explain_cypher` | Returns the PostgreSQL plan and the generated SQL. With `analyze: true` it executes the query and always rolls back. | `graph`, `query`, `params`, `columns`, `analyze` |
+| Tool | What it does | Arguments | Returns |
+| --- | --- | --- | --- |
+| `list_graphs` | Lists AGE graphs with their vertex and edge label counts. | none | `graphs: [{name, schema, vertex_labels, edge_labels}]` |
+| `describe_graph` | Vertex and edge labels with row counts, property keys and their JSON types (from a sample), which vertex labels each edge label connects, and the indexes on each label. | `graph`, `sample_size` (default 100), `exact_counts` (default true), `sample` (`first` or `random`, default `first`) | `graph`, `counts`, `sampled_rows_per_label`, `sample`, and `vertex_labels` / `edge_labels`, each `[{label, count, property_keys, sampled_rows, optional_keys, indexes}]`; edge labels add `endpoints` |
+| `run_cypher` | Runs one Cypher statement and returns rows as JSON. Columns are inferred from `RETURN`. | `graph`, `query`, `params`, `columns`, `limit` | `columns`, `rows`, `row_count`, `truncated`, `note` when truncated |
+| `get_vertex_neighbors` | Finds vertices by label and property value and returns the vertices and edges within `depth` hops. | `graph`, `label`, `property`, `value`, `depth` (1 to 5), `direction`, `edge_label`, `limit` | `start`, `start_truncated`, `neighbors: [{depth, vertex}]`, `edges`, `paths_read`, `truncated`, `note` |
+| `explain_cypher` | Returns the PostgreSQL plan and the generated SQL, with index suggestions. With `analyze: true` it executes the query and always rolls back. | `graph`, `query`, `params`, `columns`, `analyze` | `sql`, `analyzed`, `plan`, `index_suggestions: [{label, property, kind, sql}]` |
+
+New in 0.2.0: `describe_graph` returns `sampled_rows`, `optional_keys` and `indexes` per label and accepts `sample`; `explain_cypher` returns `index_suggestions`. Every 0.1.0 field is unchanged.
+
+Every tool declares an output schema and returns its result twice: as `structuredContent` for clients that use output schemas, and as the same JSON in a text block for clients that do not. The schemas are deliberately loose, so fields can be added in later releases without breaking validation.
+
+In `describe_graph`, `property_keys` maps each key to the JSON types seen in the sample, `sampled_rows` is how many rows were read for it, and `optional_keys` lists keys missing from at least one sampled row. With `sample: "random"` the rows come from `TABLESAMPLE BERNOULLI`, with a percentage derived from the planner's row estimate (`pg_class.reltuples`); tables that have never been analyzed have no estimate, so they fall back to the first rows.
 
 Parameters are passed as a JSON object and referenced as `$name` in Cypher:
 
@@ -137,6 +175,34 @@ Parameters are passed as a JSON object and referenced as `$name` in Cypher:
 - Paths become `{"kind": "path", "elements": [vertex, edge, vertex, ...]}`.
 - Integers outside JavaScript's safe range are returned as strings so no digits are lost. This includes graph ids once a graph has more than about 30 labels, because AGE stores the label id in the top bits of each id.
 - `::numeric` values and `NaN`/`Infinity` are returned as strings.
+
+## Index advice
+
+`explain_cypher` reads the plan for sequential scans of a label table that filter on a property, and suggests an index for each one:
+
+- a comparison such as `WHERE p.name = $name` or `p.born > 1960` compiles to `agtype_access_operator(VARIADIC ARRAY[properties, '"name"'::agtype])`, so the suggestion is a B-tree index on that expression;
+- an inline property map such as `MATCH (p:Person {name: 'Alice'})` compiles to `properties @> '{"name": "Alice"}'`, so the suggestion is a GIN index on `properties`.
+
+```json
+{
+  "label": "Person",
+  "property": "name",
+  "kind": "btree",
+  "sql": "CREATE INDEX CONCURRENTLY ON \"movies\".\"Person\" USING btree (ag_catalog.agtype_access_operator(VARIADIC ARRAY[properties, '\"name\"'::ag_catalog.agtype]));"
+}
+```
+
+Suggestions are skipped when an index on the label table already covers the filter, even if the planner still chose a sequential scan (on a small table it often will). The SQL is returned as text for you to review; the server never runs it, and in read-only mode it could not. Run it with a role that owns the table. `CONCURRENTLY` avoids blocking writes but cannot run inside a transaction block; drop the keyword if your tool wraps statements in a transaction. `describe_graph` lists the indexes that exist on each label, so you can check the result.
+
+The plan is read as text, so the advice follows AGE 1.7 on PostgreSQL 17, which the tests capture. Filters passed to functions, such as `STARTS WITH`, get no suggestion because a B-tree index would not help them.
+
+## Prompts and resources
+
+Besides tools, the server offers:
+
+- **Instructions.** On connection, clients receive a short guide: the `list_graphs`, `describe_graph`, `run_cypher` workflow, the AGE dialect traps (no `[:A|B]` alternation, `exists()` for pattern predicates, one statement per call, `RETURN *` needs `columns`), whether the server is read-only, and the row cap. Many clients add this to the model's context.
+- **The `explore_graph` prompt.** Takes a `graph` argument, with completion of graph names, and asks the model to describe the graph, sample its data and suggest questions it can answer.
+- **The `age://graphs/{graph}/schema` resource.** One JSON resource per graph, listed from `list_graphs`, containing the `describe_graph` output with planner-estimated counts (`exact_counts: false`) so reading it stays cheap. Resources and completions are always read in read-only transactions.
 
 ## Security model
 
@@ -172,7 +238,8 @@ Also keep in mind:
 - One Cypher statement per call, as with AGE's `cypher()` function.
 - Column inference reads the last top-level `RETURN`. It handles aliases, `DISTINCT`, `ORDER BY`/`SKIP`/`LIMIT`, `UNION` and nested expressions, but `RETURN *` needs explicit `columns`.
 - The write-clause check is keyword based. It can refuse an unusual read query (for example a variable alias that is a write keyword); it does not try to understand every construct.
-- `describe_graph` with `exact_counts: true` runs `count(*)` on every label table, and property keys and edge endpoints come from the first `sample_size` rows of each table, not a random sample. On very large graphs, use `exact_counts: false` and a small `sample_size`.
+- `describe_graph` with `exact_counts: true` runs `count(*)` on every label table. Property keys and edge endpoints come from a sample of `sample_size` rows per table: the first rows by default, or a random sample with `sample: "random"` once the table has been analyzed. On very large graphs, use `exact_counts: false` and a small `sample_size`.
+- Index advice comes from reading text plans and only covers property filters on label tables; it does not weigh selectivity or write cost.
 - `get_vertex_neighbors` uses variable-length matches, which can be expensive on dense graphs. Depth is capped at 5 and the statement timeout applies.
 - Only the stdio transport is provided.
 
@@ -188,7 +255,7 @@ It is designed to be: read-only by default, with every query time-limited and ro
 Only if you set `AGE_READ_ONLY=false`. With writes enabled, `run_cypher` accepts `CREATE`, `MERGE`, `SET`, `DELETE` and `REMOVE`, and the tool is marked as destructive so clients can ask for confirmation.
 
 **Does it work with Neo4j Cypher?**
-It sends Cypher to AGE as written, so AGE's dialect applies. Some Neo4j syntax is not supported by AGE, for example relationship type alternation (`[:A|B]`) in some releases. Errors from AGE are returned to the assistant with PostgreSQL's detail and hint so it can adjust the query.
+It sends Cypher to AGE as written, so AGE's dialect applies. Some Neo4j syntax is not supported by AGE 1.7, for example relationship type alternation (`[:A|B]`) and bare pattern predicates in `WHERE`. The server's instructions warn the model about these up front, and errors from AGE are returned with PostgreSQL's detail and hint so it can adjust the query.
 
 **Why do I get `access to library "age" is not allowed`?**
 The connecting role is not a superuser, and PostgreSQL only allows non-superusers to load libraries from `$libdir/plugins`. See the end of the security model section.
