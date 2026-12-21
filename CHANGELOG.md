@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The project follows [se
 
 ### Added
 
+- Fix hints in errors: when `run_cypher` or `explain_cypher` fails with a PostgreSQL syntax error (42601) or undefined function (42883), each dialect rule the query trips adds an `apache-age-mcp hint: ... Use: ...` line to the error. The dialect list in the server instructions is now generated from the same rule table.
+
 - `validate_cypher` tool: checks a query without running it and returns `valid`, `problems` (`rule`, `severity`, `message`, `fix`, `offset`), `writes`, `columns` and the generated SQL. It applies AGE 1.7 dialect rules (label alternation, `MERGE ... ON CREATE/MATCH SET`, `CALL { }`, `apoc.*`, `FOREACH`, `LOAD CSV`, `shortestPath`, pattern comprehension, `reduce`/`any`/`all`/`none`/`single`, bare pattern predicates in `WHERE`), suggests the closest existing label or property key, and finishes with an `EXPLAIN` in a read-only transaction that is always rolled back.
 
 ## 0.2.0

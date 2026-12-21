@@ -4,6 +4,7 @@ import { McpServer, ResourceTemplate } from "@modelcontextprotocol/sdk/server/mc
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import type { Config } from "./config.js";
 import { z } from "zod";
+import { DIALECT_RULES } from "./dialect.js";
 import { formatError, isPgError, UserError } from "./errors.js";
 import {
   describeGraphOutput,
@@ -59,8 +60,7 @@ export function serverInstructions({ readOnly, maxRows }: Pick<Config, "readOnly
       "around one entity without Cypher; explain_cypher shows the plan of a slow query and suggests indexes; validate_cypher checks a query against AGE's dialect and the graph's names without running it.",
     "",
     "AGE's Cypher dialect differs from Neo4j's:",
-    "- No relationship type alternation such as [:A|B]. Match [r] and filter with type(r) IN ['A', 'B'], or use UNION.",
-    "- No bare pattern predicates in WHERE. Write exists((a)-[:R]->()) instead of (a)-[:R]->().",
+    ...DIALECT_RULES.filter((rule) => rule.severity === "error").map((rule) => `- ${rule.message} Use: ${rule.fix}`),
     "- One statement per call; no semicolon-separated scripts.",
     "- Columns are inferred from RETURN; RETURN * needs the columns argument.",
     "- Pass values through params and reference them as $name rather than splicing them into the query.",

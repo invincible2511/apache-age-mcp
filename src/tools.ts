@@ -12,7 +12,7 @@ import {
 } from "./cypher.js";
 import type { Database, Session } from "./db.js";
 import { checkDialect, closestName, referencedNames, type NameRef, type Problem } from "./dialect.js";
-import { isPgError, UserError } from "./errors.js";
+import { formatError, isPgError, UserError } from "./errors.js";
 import { suggestIndexes, type ExistingIndex, type LabelTable } from "./indexes.js";
 
 export interface ToolContext {
@@ -273,6 +273,20 @@ function bindParams(params: CypherParams | undefined): unknown[] | undefined {
   return params === undefined ? undefined : [JSON.stringify(params)];
 }
 
+const HINTED_CODES = new Set(["42601", "42883"]);
+
+/** Appends the dialect fix for each rule the query trips when PostgreSQL rejects it as a syntax error or unknown function. */
+async function withDialectHints<T>(cypher: string, work: () => Promise<T>): Promise<T> {
+  try {
+    return await work();
+  } catch (error) {
+    if (!isPgError(error) || !HINTED_CODES.has(error.code ?? "")) throw error;
+    const hints = checkDialect(cypher).map((p) => `apache-age-mcp hint: ${p.message} Use: ${p.fix}`);
+    if (hints.length === 0) throw error;
+    throw new UserError([formatError(error), ...hints].join("\n"));
+  }
+}
+
 export async function runCypher({ db, config }: ToolContext, args: RunCypherArgs) {
   const prepared = prepareCypher(config, args);
   const maxRows = Math.min(args.limit ?? config.maxRows, config.maxRows);
@@ -285,8 +299,8 @@ export async function runCypher({ db, config }: ToolContext, args: RunCypherArgs
     limit: prepared.writes.length > 0 ? undefined : maxRows + 1,
   });
 
-  const { rows } = await db.withSession({ readOnly: prepared.readOnlySession }, (session) =>
-    session.queryArrays(sql, bindParams(args.params)),
+  const { rows } = await withDialectHints(prepared.cypher, () =>
+    db.withSession({ readOnly: prepared.readOnlySession }, (session) => session.queryArrays(sql, bindParams(args.params))),
   );
 
   const truncated = rows.length > maxRows;
@@ -323,16 +337,15 @@ export async function explainCypher({ db, config }: ToolContext, args: ExplainCy
     withParams: args.params !== undefined,
   });
   const options = args.analyze ? "ANALYZE, BUFFERS, FORMAT TEXT" : "FORMAT TEXT";
-  const { plan, suggestions } = await db.withSession(
-    { readOnly: prepared.readOnlySession, rollback: true },
-    async (session) => {
+  const { plan, suggestions } = await withDialectHints(prepared.cypher, () =>
+    db.withSession({ readOnly: prepared.readOnlySession, rollback: true }, async (session) => {
       const { rows } = await session.queryArrays(`EXPLAIN (${options}) ${sql}`, bindParams(args.params));
       const plan = rows.map((row) => String(row[0])).join("\n");
       // Only a filtered sequential scan can produce a suggestion, so skip the catalog query otherwise.
       if (!/Seq Scan on /.test(plan) || !plan.includes("Filter: ")) return { plan, suggestions: [] };
       const { labels, indexes } = await loadLabelIndexes(session, prepared.graph);
       return { plan, suggestions: suggestIndexes(plan, labels, indexes) };
-    },
+    }),
   );
   return {
     sql,

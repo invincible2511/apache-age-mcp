@@ -2,6 +2,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Database, Session, SessionOptions } from "../../src/db.js";
+import { DIALECT_RULES } from "../../src/dialect.js";
 import { createServer } from "../../src/server.js";
 import { buildNeighborCypher, sampleClause } from "../../src/tools.js";
 import * as plans from "./fixtures/age-plans.js";
@@ -195,7 +196,7 @@ describe("run_cypher", () => {
     const c = await connect(db);
     const result = await call(c, "run_cypher", { graph: "g", query: "MATCH (a)-[:A|B]->(b) RETURN a" });
     expect(result.isError).toBe(true);
-    expect(result.text).toBe('PostgreSQL error 42601: syntax error at or near "|"\nHint: Check the query');
+    expect(result.text.startsWith('PostgreSQL error 42601: syntax error at or near "|"\nHint: Check the query' + "\n")).toBe(true);
   });
 });
 
@@ -409,7 +410,64 @@ describe("describe_graph", () => {
   });
 });
 
+function pgError(code: string, message: string) {
+  return Object.assign(new Error(message), { severity: "ERROR", code, detail: "some detail", hint: "some pg hint" });
+}
+
+class FailingDatabase extends FakeDatabase {
+  constructor(private readonly error: Error) {
+    super();
+  }
+
+  override async withSession<T>(): Promise<T> {
+    throw this.error;
+  }
+}
+
+describe("dialect hints in errors", () => {
+  const alternation = "MATCH (a)-[r:A|B]->(b) RETURN r";
+  const rule = DIALECT_RULES.find((r) => r.id === "label-alternation")!;
+
+  for (const tool of ["run_cypher", "explain_cypher"]) {
+    for (const code of ["42601", "42883"]) {
+      it(`adds hints to a ${code} error from ${tool} and keeps the original text`, async () => {
+        const c = await connect(new FailingDatabase(pgError(code, "boom")));
+        const result = await call(c, tool, { graph: "g", query: alternation });
+        expect(result.isError).toBe(true);
+        expect(result.text).toContain(`PostgreSQL error ${code}: boom\nDetail: some detail\nHint: some pg hint\n`);
+        expect(result.text).toContain(`apache-age-mcp hint: ${rule.message} Use: ${rule.fix}`);
+      });
+    }
+  }
+
+  it("adds one line per matching rule", async () => {
+    const c = await connect(new FailingDatabase(pgError("42601", "boom")));
+    const result = await call(c, "run_cypher", { graph: "g", query: "MATCH (a)-[r:A|B]->(b) WHERE (a)-[:R]->() RETURN apoc.text.join(['x'], ',')" });
+    expect(result.text.split("\n").filter((l) => l.startsWith("apache-age-mcp hint: "))).toHaveLength(3);
+  });
+
+  it("adds nothing when no rule matches", async () => {
+    const c = await connect(new FailingDatabase(pgError("42601", "boom")));
+    const result = await call(c, "run_cypher", { graph: "g", query: "MATCH (a RETURN a" });
+    expect(result.text).toBe("PostgreSQL error 42601: boom\nDetail: some detail\nHint: some pg hint");
+  });
+
+  it("adds nothing for other error codes", async () => {
+    const c = await connect(new FailingDatabase(pgError("57014", "timeout")));
+    const result = await call(c, "run_cypher", { graph: "g", query: alternation });
+    expect(result.text).toBe("PostgreSQL error 57014: timeout\nDetail: some detail\nHint: some pg hint");
+  });
+});
+
 describe("instructions, prompts and resources", () => {
+  it("lists every error rule of the dialect table in the instructions", async () => {
+    const c = await connect(new FakeDatabase());
+    const text = c.getInstructions()!;
+    for (const rule of DIALECT_RULES.filter((r) => r.severity === "error")) {
+      expect(text, rule.id).toContain(rule.message);
+    }
+  });
+
   it("sends instructions that describe the workflow, the dialect and the mode", async () => {
     const readOnly = await connect(new FakeDatabase());
     const text = readOnly.getInstructions()!;

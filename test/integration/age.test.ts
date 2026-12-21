@@ -280,6 +280,14 @@ describe.skipIf(!enabled)("Apache AGE integration", () => {
     expect(result.text).toMatch(/PostgreSQL error/);
   });
 
+  it("adds the dialect hint to an AGE syntax error", async () => {
+    const result = await call(readOnly, "run_cypher", { graph: "movies", query: "MATCH (a)-[r:A|B]->(b) RETURN r" });
+    expect(result.isError).toBe(true);
+    expect(result.text).toMatch(/^PostgreSQL error 42601/);
+    expect(result.text).toContain("apache-age-mcp hint: AGE 1.7 does not accept several labels in one pattern element");
+    expect(result.text).toContain("type(r) IN ['A', 'B']");
+  });
+
   it("applies the statement timeout", async () => {
     const result = await call(tinyTimeout, "run_cypher", {
       graph: "movies",

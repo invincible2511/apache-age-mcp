@@ -285,7 +285,7 @@ It is designed to be: read-only by default, with every query time-limited and ro
 Only if you set `AGE_READ_ONLY=false`. With writes enabled, `run_cypher` accepts `CREATE`, `MERGE`, `SET`, `DELETE` and `REMOVE`, and the tool is marked as destructive so clients can ask for confirmation.
 
 **Does it work with Neo4j Cypher?**
-It sends Cypher to AGE as written, so AGE's dialect applies. Some Neo4j syntax is not supported by AGE 1.7, for example relationship type alternation (`[:A|B]`) and bare pattern predicates in `WHERE`. The server's instructions warn the model about these up front, and errors from AGE are returned with PostgreSQL's detail and hint so it can adjust the query.
+It sends Cypher to AGE as written, so AGE's dialect applies. Some Neo4j syntax is not supported by AGE 1.7, for example relationship type alternation (`[:A|B]`) and bare pattern predicates in `WHERE`. The server's instructions warn the model about these up front, and errors from AGE are returned with PostgreSQL's detail and hint so it can adjust the query. When the error is a syntax error (42601) or an undefined function (42883), the dialect rules run on the query and each match adds a line `apache-age-mcp hint: <message> Use: <fix>` with the AGE form.
 
 **Why do I get `access to library "age" is not allowed`?**
 The connecting role is not a superuser, and PostgreSQL only allows non-superusers to load libraries from `$libdir/plugins`. See the end of the security model section.
