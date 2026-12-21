@@ -7,6 +7,7 @@ import { z } from "zod";
 import { DIALECT_RULES } from "./dialect.js";
 import { formatError, isPgError, UserError } from "./errors.js";
 import {
+  cypherToSqlOutput,
   describeGraphOutput,
   explainCypherOutput,
   listGraphsOutput,
@@ -15,6 +16,7 @@ import {
   vertexNeighborsOutput,
 } from "./schemas.js";
 import {
+  cypherToSql,
   describeGraph,
   explainCypher,
   getVertexNeighbors,
@@ -260,6 +262,21 @@ export function createServer(context: ToolContext): McpServer {
       annotations: readOnlyTool,
     },
     (args) => handle(() => validateCypher(context, args)),
+  );
+
+  server.registerTool(
+    "cypher_to_sql",
+    {
+      title: "Cypher to SQL",
+      description:
+        "Turn a Cypher query into the SQL an application runs: the full SELECT * FROM ag_catalog.cypher(...) AS (...) " +
+        "statement with its column list, the $name parameters found and how to bind them, and the session setup. " +
+        "Does not connect to the database. RETURN * needs `columns`.",
+      inputSchema: { graph, query, columns },
+      outputSchema: cypherToSqlOutput,
+      annotations: readOnlyTool,
+    },
+    (args) => handle(async () => cypherToSql(args)),
   );
 
   server.registerPrompt(

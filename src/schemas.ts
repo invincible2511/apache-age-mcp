@@ -92,3 +92,11 @@ export const validateCypherOutput = z.looseObject({
   columns: z.array(z.string()),
   sql: z.string().nullable().describe("The SQL run_cypher would execute, or null when validation stopped early."),
 });
+
+export const cypherToSqlOutput = z.looseObject({
+  sql: z.string().describe("The statement to run; binds $1 only when parameters is not empty."),
+  columns: z.array(z.string()),
+  parameters: z.array(z.string()).describe("Names of the $name placeholders in the query."),
+  param_note: z.string(),
+  setup_sql: z.array(z.string()).describe("Statements to run once per connection before the query."),
+});

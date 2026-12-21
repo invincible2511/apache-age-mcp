@@ -5,10 +5,13 @@ import {
   assertIdentifier,
   buildCypherSql,
   dedupeNames,
+  dollarQuote,
   findWriteClauses,
   inferReturnColumns,
   normalizeCypher,
   quoteIdent,
+  quoteLiteral,
+  tokenize,
 } from "./cypher.js";
 import type { Database, Session } from "./db.js";
 import { checkDialect, closestName, referencedNames, type NameRef, type Problem } from "./dialect.js";
@@ -578,4 +581,50 @@ async function checkNames(context: ToolContext, graph: string, cypher: string, w
     ...unknown(names.edgeLabels, edgeLabels, "unknown-label", "Edge label", edgeLabels.length > 0),
     ...unknown(names.propertyKeys, [...keys], "unknown-property", "Property key", keys.size > 0),
   ];
+}
+
+export interface CypherToSqlArgs {
+  graph: string;
+  query: string;
+  columns?: string[];
+}
+
+const SETUP_SQL = ["LOAD 'age';", 'SET search_path = ag_catalog, "$user", public;'];
+
+/** Pure: no database access, so the result does not depend on which graphs exist. */
+export function cypherToSql(args: CypherToSqlArgs) {
+  const graph = assertGraphName(args.graph);
+  const cypher = normalizeCypher(args.query);
+  let columns: string[];
+  try {
+    columns = args.columns?.length ? dedupeNames(args.columns) : inferReturnColumns(cypher);
+  } catch (error) {
+    if (!(error instanceof UserError)) throw error;
+    throw new UserError("RETURN * has no column names to put in the SQL. Pass `columns` with one name per returned value.");
+  }
+  if (columns.length === 0) {
+    throw new UserError(
+      "The query has no RETURN clause, so the column list cannot be derived. " +
+        "Pass `columns` (AGE still needs at least one column, even for a write-only query).",
+    );
+  }
+
+  const parameters = [
+    ...new Set(
+      tokenize(cypher)
+        .filter((t) => t.kind === "param" && t.text.length > 1)
+        .map((t) => t.text.slice(1)),
+    ),
+  ];
+  const bound = parameters.length > 0 ? ", $1" : "";
+  const list = columns.map((name) => `${quoteIdent(name)} agtype`).join(", ");
+  const sql = `SELECT * FROM ag_catalog.cypher(${quoteLiteral(graph)}, ${dollarQuote(cypher)}${bound}) AS (${list})`;
+  const keys = parameters.map((name) => JSON.stringify(name)).join(", ");
+  const paramNote =
+    parameters.length === 0
+      ? "The query has no parameters; run the SQL without bound values."
+      : `Bind $1 as the JSON text of one object with the keys ${keys}, for example JSON.stringify({ ${parameters
+          .map((name) => `${JSON.stringify(name)}: ...`)
+          .join(", ")} }). AGE accepts only one bound agtype map, so the values cannot be bound as $1, $2, ... separately.`;
+  return { sql, columns, parameters, param_note: paramNote, setup_sql: SETUP_SQL };
 }

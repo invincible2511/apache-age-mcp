@@ -543,5 +543,37 @@ describe.skipIf(!enabled)("Apache AGE integration", () => {
       const { json } = await call(readOnly, "validate_cypher", { graph: "nope", query: "MATCH (n:X) RETURN n" });
       expect(json).toMatchObject({ valid: false, problems: [{ rule: "unknown-graph" }], sql: null });
     });
+
+  describe("cypher_to_sql", () => {
+    it("generates SQL that plain pg runs to the same rows as run_cypher", async () => {
+      const cases = [
+        { query: "MATCH (p:Person)-[:ACTED_IN]->(m:Movie {title: 'The Matrix'}) RETURN p.name AS name ORDER BY name" },
+        {
+          query: "MATCH (p:Person) WHERE p.born >= $year AND p.name <> $skip RETURN p.name, p.born ORDER BY p.name",
+          params: { year: 1967, skip: "Lilly Wachowski" },
+        },
+      ];
+      const client = new pg.Client({ connectionString: url });
+      await client.connect();
+      try {
+        for (const { query, params } of cases) {
+          const { json, text } = await call(readOnly, "cypher_to_sql", { graph: "movies", query });
+          expect(json, text).toBeDefined();
+          for (const statement of json.setup_sql) await client.query(statement);
+          const bound = params === undefined ? undefined : [JSON.stringify(params)];
+          const viaSql = await client.query({ text: json.sql, values: bound, rowMode: "array" });
+          const viaTool = await call(readOnly, "run_cypher", { graph: "movies", query, params });
+          expect(viaTool.json, viaTool.text).toBeDefined();
+          const expected = viaTool.json.rows.map((row: Record<string, unknown>) => Object.values(row));
+          const actual = viaSql.rows.map((row: string[]) => row.map((value) => JSON.parse(value)));
+          expect(actual).toEqual(expected);
+          expect(actual.length).toBeGreaterThan(0);
+          expect(json.columns).toEqual(viaTool.json.columns);
+        }
+      } finally {
+        await client.end();
+      }
+    });
+  });
   });
 });

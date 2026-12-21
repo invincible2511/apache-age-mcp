@@ -62,10 +62,11 @@ afterEach(async () => {
 });
 
 describe("tool registration", () => {
-  it("exposes six tools with read-only hints", async () => {
+  it("exposes seven tools with read-only hints", async () => {
     const c = await connect(new FakeDatabase());
     const { tools } = await c.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual([
+      "cypher_to_sql",
       "describe_graph",
       "explain_cypher",
       "get_vertex_neighbors",
@@ -605,5 +606,92 @@ describe("validate_cypher", () => {
     ]);
     expect(json.problems[0].message).toContain('Did you mean "Person"?');
     expect(json.problems[1].message).toContain('Did you mean "name"?');
+  });
+});
+
+describe("cypher_to_sql", () => {
+  const convert = async (args: Record<string, unknown>) => {
+    const db = new FakeDatabase();
+    const c = await connect(db);
+    const result = await call(c, "cypher_to_sql", args);
+    expect(db.calls).toEqual([]);
+    return result;
+  };
+
+  it("declares aliased columns and no parameters", async () => {
+    const { json } = await convert({ graph: "movies", query: "MATCH (p:Person) RETURN p.name AS name, p.born AS born;" });
+    expect(json.sql).toBe(
+      'SELECT * FROM ag_catalog.cypher(\'movies\', $cypher$MATCH (p:Person) RETURN p.name AS name, p.born AS born$cypher$) AS ("name" agtype, "born" agtype)',
+    );
+    expect(json.columns).toEqual(["name", "born"]);
+    expect(json.parameters).toEqual([]);
+    expect(json.param_note).toContain("no parameters");
+    expect(json.setup_sql).toEqual(["LOAD 'age';", 'SET search_path = ag_catalog, "$user", public;']);
+  });
+
+  it("names expression columns after their text, with DISTINCT, ORDER BY and LIMIT", async () => {
+    const { json } = await convert({
+      graph: "g",
+      query: "MATCH (p:Person) RETURN DISTINCT count(p), p.born + 1 ORDER BY p.born LIMIT 3",
+    });
+    expect(json.columns).toEqual(["count(p)", "p.born + 1"]);
+    expect(json.sql).toContain('AS ("count(p)" agtype, "p.born + 1" agtype)');
+  });
+
+  it("uses the last RETURN of a UNION", async () => {
+    const { json } = await convert({ graph: "g", query: "MATCH (a:A) RETURN a.x AS v UNION MATCH (b:B) RETURN b.y AS v" });
+    expect(json.columns).toEqual(["v"]);
+  });
+
+  it("lists parameters once, binds $1, and ignores a $ inside a string", async () => {
+    const { json } = await convert({
+      graph: "g",
+      query: "MATCH (p:Person) WHERE p.name = $name OR p.alias = $name OR p.born > $year OR p.note = 'costs $5 or $other' RETURN p",
+    });
+    expect(json.parameters).toEqual(["name", "year"]);
+    expect(json.sql).toMatch(/\$cypher\$, \$1\) AS \("p" agtype\)$/);
+    expect(json.param_note).toContain('"name"');
+    expect(json.param_note).toContain('"year"');
+    expect(json.param_note).toContain("one bound agtype map");
+  });
+
+  it("does not bind $1 when the only $ is in a string", async () => {
+    const { json } = await convert({ graph: "g", query: "RETURN '$x' AS s" });
+    expect(json.parameters).toEqual([]);
+    expect(json.sql).not.toContain("$1");
+  });
+
+  it("quotes odd column names", async () => {
+    const { json } = await convert({ graph: "g", query: "RETURN 1", columns: ['we"ird', "with space", "a;b", "we\"ird"] });
+    expect(json.columns).toEqual(['we"ird', "with space", "a;b", 'we"ird_2']);
+    expect(json.sql).toContain('AS ("we""ird" agtype, "with space" agtype, "a;b" agtype, "we""ird_2" agtype)');
+  });
+
+  it("takes backtick aliases without their quotes", async () => {
+    const { json } = await convert({ graph: "g", query: "MATCH (n) RETURN n.a AS `my col`" });
+    expect(json.columns).toEqual(["my col"]);
+  });
+
+  it("uses explicit columns for RETURN *", async () => {
+    const { json } = await convert({ graph: "g", query: "MATCH (a)-[r]->(b) RETURN *", columns: ["a", "r", "b"] });
+    expect(json.sql).toContain('AS ("a" agtype, "r" agtype, "b" agtype)');
+  });
+
+  it("explains that RETURN * needs columns", async () => {
+    const { isError, text } = await convert({ graph: "g", query: "MATCH (a) RETURN *" });
+    expect(isError).toBe(true);
+    expect(text).toContain("Pass `columns`");
+  });
+
+  it("explains that a query without RETURN needs columns", async () => {
+    const { isError, text } = await convert({ graph: "g", query: "MATCH (n:Old) DELETE n" });
+    expect(isError).toBe(true);
+    expect(text).toContain("no RETURN");
+  });
+
+  it("rejects an invalid graph name", async () => {
+    const { isError, text } = await convert({ graph: "bad'; DROP", query: "RETURN 1 AS one" });
+    expect(isError).toBe(true);
+    expect(text).toContain("Invalid graph name");
   });
 });

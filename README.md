@@ -150,6 +150,7 @@ Every new connection runs `LOAD 'age'` (or the library named in `AGE_LIBRARY`) a
 | `get_vertex_neighbors` | Finds vertices by label and property value and returns the vertices and edges within `depth` hops. | `graph`, `label`, `property`, `value`, `depth` (1 to 5), `direction`, `edge_label`, `limit` | `start`, `start_truncated`, `neighbors: [{depth, vertex}]`, `edges`, `paths_read`, `truncated`, `note` |
 | `explain_cypher` | Returns the PostgreSQL plan and the generated SQL, with index suggestions. With `analyze: true` it executes the query and always rolls back. | `graph`, `query`, `params`, `columns`, `analyze` | `sql`, `analyzed`, `plan`, `index_suggestions: [{label, property, kind, sql}]` |
 | `validate_cypher` | Checks a query without running it: syntax AGE 1.7 does not accept (with the AGE form), labels and property keys missing from the graph, and the error PostgreSQL gives when planning it. Always read-only and rolled back. | `graph`, `query`, `params`, `columns` | `valid`, `problems: [{rule, severity, message, fix, offset}]`, `writes`, `columns`, `sql` |
+| `cypher_to_sql` | Turns a query into the SQL an application runs: the `SELECT * FROM ag_catalog.cypher(...) AS (...)` statement, the `$name` parameters and how to bind them, and the session setup. Does not touch the database. | `graph`, `query`, `columns` | `sql`, `columns`, `parameters`, `param_note`, `setup_sql` |
 
 New in 0.2.0: `describe_graph` returns `sampled_rows`, `optional_keys`, `sample` and `indexes` per label and accepts `sample`; `explain_cypher` returns `index_suggestions`. Every 0.1.0 field is unchanged.
 
@@ -203,6 +204,22 @@ The error rules, each tested against AGE 1.7 in both its rejected and its accept
 | `bare-pattern-predicate` | `WHERE (a)-[:R]->()` | `WHERE exists((a)-[:R]->())` |
 
 Supported syntax is never flagged: `=~`, list comprehension, map projection, `CASE`, `OPTIONAL MATCH`, `UNWIND`, `UNION [ALL]`, `STARTS WITH`, `ENDS WITH`, `CONTAINS`, `EXISTS { }`, `COUNT { }`.
+
+## Using queries from application code
+
+`cypher_to_sql` returns the statement your application runs once a query works. Run `setup_sql` once per connection, then `sql`. AGE accepts only one bound parameter, an agtype map, so bind `$1` as the JSON text of an object holding every `$name` the query uses:
+
+```js
+import pg from "pg";
+
+const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
+await client.connect();
+for (const statement of setup_sql) await client.query(statement); // LOAD 'age'; SET search_path ...
+const { rows } = await client.query(sql, [JSON.stringify({ year: 1967 })]);
+// Each row holds agtype text, for example '"Carrie-Anne Moss"' or '{"id": ...}::vertex'.
+```
+
+Omit the values array when `parameters` is empty. `RETURN *` and write-only queries need `columns`.
 
 ## Index advice
 
