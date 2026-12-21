@@ -491,12 +491,8 @@ describe("instructions, prompts and resources", () => {
 describe("validate_cypher", () => {
   const label = (name: string, kind: "v" | "e") => ({ name, kind, schema: "g", table: name, estimate: 1 });
   // describe_graph: graph id, labels, indexes, then one property sample per label.
-  const schema = (labels: ReturnType<typeof label>[], samples: unknown[][][]) => [
-    [{ graphid: "1" }],
-    labels,
-    [],
-    ...samples,
-  ];
+  const schema = (labels: ReturnType<typeof label>[], samples: object[][]) =>
+    [[{ graphid: "1" }], labels, [], ...samples] as unknown as unknown[][][];
 
   it("plans in a read-only session that is rolled back, even when writes are enabled", async () => {
     const db = new FakeDatabase([...schema([label("Person", "v")], [[{ properties: '{"name": "A"}' }]]), [["Result"]]]);
