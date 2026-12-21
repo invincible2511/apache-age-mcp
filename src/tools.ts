@@ -11,7 +11,8 @@ import {
   quoteIdent,
 } from "./cypher.js";
 import type { Database, Session } from "./db.js";
-import { UserError } from "./errors.js";
+import { checkDialect, closestName, referencedNames, type NameRef, type Problem } from "./dialect.js";
+import { isPgError, UserError } from "./errors.js";
 import { suggestIndexes, type ExistingIndex, type LabelTable } from "./indexes.js";
 
 export interface ToolContext {
@@ -421,4 +422,147 @@ export async function getVertexNeighbors({ db, config }: ToolContext, args: Neig
     truncated,
     ...(truncated ? { note: `Stopped after ${maxPaths} paths; lower depth or filter by edge_label.` } : {}),
   };
+}
+
+export interface ValidateCypherArgs {
+  graph: string;
+  query: string;
+  params?: CypherParams;
+  columns?: string[];
+}
+
+const SCHEMA_SAMPLE_SIZE = 20;
+const READ_ONLY_VIOLATION = "25006";
+
+const problem = (rule: string, message: string, fix: string, offset = 0, severity: Problem["severity"] = "error"): Problem => ({
+  rule,
+  severity,
+  message,
+  fix,
+  offset,
+});
+
+/**
+ * Checks a query without running it: dialect rules, label and property names against the
+ * graph, then EXPLAIN. AGE creates missing labels while parsing CREATE and MERGE, so EXPLAIN
+ * always runs in a read-only transaction that is rolled back, whatever AGE_READ_ONLY says.
+ */
+export async function validateCypher({ db, config }: ToolContext, args: ValidateCypherArgs) {
+  const graph = assertGraphName(args.graph);
+  const problems: Problem[] = [];
+  // Offsets are computed on the trimmed query; report them against the text the caller sent.
+  const lead = args.query.length - args.query.trimStart().length;
+  const result = (writes: string[], columns: string[], sql: string | null) => ({
+    valid: !problems.some((p) => p.severity === "error"),
+    problems: problems.map((p) => ({ ...p, offset: p.offset + lead })).sort((a, b) => a.offset - b.offset),
+    writes,
+    columns,
+    sql,
+  });
+
+  let cypher: string;
+  let writes: string[];
+  try {
+    cypher = normalizeCypher(args.query);
+    problems.push(...checkDialect(cypher));
+    writes = findWriteClauses(cypher);
+  } catch (error) {
+    if (!(error instanceof UserError)) throw error;
+    problems.push(problem("syntax", error.message, "Fix the query text and validate again."));
+    return result([], args.columns ?? [], null);
+  }
+
+  if (config.readOnly && writes.length > 0) {
+    problems.push(
+      problem(
+        "read-only-mode",
+        `Write clauses are not allowed in read-only mode (found: ${writes.join(", ")}).`,
+        "Rewrite as a read query, or ask the server administrator to set AGE_READ_ONLY=false.",
+      ),
+    );
+  }
+
+  let columns: string[];
+  try {
+    columns = args.columns?.length ? dedupeNames(args.columns) : inferReturnColumns(cypher);
+  } catch (error) {
+    if (!(error instanceof UserError)) throw error;
+    problems.push(problem("columns", error.message, "Pass `columns` with one name per returned value."));
+    return result(writes, [], null);
+  }
+
+  try {
+    problems.push(...(await checkNames({ db, config }, graph, cypher, writes.length > 0)));
+  } catch (error) {
+    if (!(error instanceof UserError)) throw error;
+    problems.push(problem("unknown-graph", error.message, "Use a graph name from list_graphs."));
+    return result(writes, columns, null);
+  }
+
+  const sql = buildCypherSql({ graph, cypher, columnCount: columns.length, withParams: args.params !== undefined });
+  const explain = `EXPLAIN ${sql}`;
+  try {
+    await db.withSession({ readOnly: true, rollback: true }, (session) => session.queryArrays(explain, bindParams(args.params)));
+  } catch (error) {
+    if (!isPgError(error)) throw error;
+    if (error.code === READ_ONLY_VIOLATION) {
+      problems.push(
+        problem(
+          "new-label",
+          "The query creates a label that does not exist yet. The syntax was accepted, but the read-only check cannot plan it.",
+          "Run it with run_cypher when writes are enabled.",
+          0,
+          "info",
+        ),
+      );
+    } else {
+      const start = explain.indexOf(cypher);
+      const position = Number(error.position) - 1 - start;
+      const offset = Number.isInteger(position) && position >= 0 && position <= cypher.length ? position : 0;
+      const detail = [error.detail, error.hint].filter(Boolean).join(" ");
+      problems.push(
+        problem(
+          "database-error",
+          `PostgreSQL error ${error.code}: ${error.message}${detail ? ` ${detail}` : ""}`,
+          error.hint ?? "Check the query against the AGE dialect notes in the server instructions.",
+          offset,
+        ),
+      );
+    }
+  }
+  return result(writes, columns, sql);
+}
+
+async function checkNames(context: ToolContext, graph: string, cypher: string, writes: boolean): Promise<Problem[]> {
+  const names = referencedNames(cypher);
+  if (names.vertexLabels.length + names.edgeLabels.length + names.propertyKeys.length === 0) return [];
+  const schema = await describeGraph(context, { graph, sampleSize: SCHEMA_SAMPLE_SIZE, exactCounts: false });
+  const vertexLabels = schema.vertex_labels.map((l) => l.label);
+  const edgeLabels = schema.edge_labels.map((l) => l.label);
+  const keys = new Set([...schema.vertex_labels, ...schema.edge_labels].flatMap((l) => Object.keys(l.property_keys)));
+
+  const unknown = (refs: NameRef[], known: string[], rule: string, what: string, hasData: boolean): Problem[] =>
+    refs.flatMap(({ name, offset }) => {
+      if (known.includes(name)) return [];
+      const close = closestName(name, known);
+      // A new name next to a write is normally intended; only a near miss is worth a warning there.
+      if (close === undefined && (writes || !hasData)) return [];
+      const suggestion = close === undefined ? "" : ` Did you mean "${close}"?`;
+      const where = rule === "unknown-property" ? "was not seen in the sampled rows of" : "does not exist in";
+      return [
+        problem(
+          rule,
+          `${what} "${name}" ${where} graph "${graph}".${suggestion}`,
+          close === undefined ? "Check the names with describe_graph." : `Use "${close}".`,
+          offset,
+          "warning",
+        ),
+      ];
+    });
+
+  return [
+    ...unknown(names.vertexLabels, vertexLabels, "unknown-label", "Vertex label", vertexLabels.length > 0),
+    ...unknown(names.edgeLabels, edgeLabels, "unknown-label", "Edge label", edgeLabels.length > 0),
+    ...unknown(names.propertyKeys, [...keys], "unknown-property", "Property key", keys.size > 0),
+  ];
 }

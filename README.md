@@ -149,6 +149,7 @@ Every new connection runs `LOAD 'age'` (or the library named in `AGE_LIBRARY`) a
 | `run_cypher` | Runs one Cypher statement and returns rows as JSON. Columns are inferred from `RETURN`. | `graph`, `query`, `params`, `columns`, `limit` | `columns`, `rows`, `row_count`, `truncated`, `note` when truncated |
 | `get_vertex_neighbors` | Finds vertices by label and property value and returns the vertices and edges within `depth` hops. | `graph`, `label`, `property`, `value`, `depth` (1 to 5), `direction`, `edge_label`, `limit` | `start`, `start_truncated`, `neighbors: [{depth, vertex}]`, `edges`, `paths_read`, `truncated`, `note` |
 | `explain_cypher` | Returns the PostgreSQL plan and the generated SQL, with index suggestions. With `analyze: true` it executes the query and always rolls back. | `graph`, `query`, `params`, `columns`, `analyze` | `sql`, `analyzed`, `plan`, `index_suggestions: [{label, property, kind, sql}]` |
+| `validate_cypher` | Checks a query without running it: syntax AGE 1.7 does not accept (with the AGE form), labels and property keys missing from the graph, and the error PostgreSQL gives when planning it. Always read-only and rolled back. | `graph`, `query`, `params`, `columns` | `valid`, `problems: [{rule, severity, message, fix, offset}]`, `writes`, `columns`, `sql` |
 
 New in 0.2.0: `describe_graph` returns `sampled_rows`, `optional_keys`, `sample` and `indexes` per label and accepts `sample`; `explain_cypher` returns `index_suggestions`. Every 0.1.0 field is unchanged.
 
@@ -175,6 +176,33 @@ Parameters are passed as a JSON object and referenced as `$name` in Cypher:
 - Paths become `{"kind": "path", "elements": [vertex, edge, vertex, ...]}`.
 - Integers outside JavaScript's safe range are returned as strings so no digits are lost. This includes graph ids once a graph has more than about 30 labels, because AGE stores the label id in the top bits of each id.
 - `::numeric` values and `NaN`/`Infinity` are returned as strings.
+
+## Validating queries
+
+`validate_cypher` answers "will AGE take this?" before `run_cypher` is called. It runs three checks:
+
+1. **Dialect rules** on the query's tokens, so strings and comments never trigger them. Each problem has a `rule` id, a `severity` (`error`, `warning` or `info`), a `message`, the AGE form in `fix`, and the character `offset` in the query you sent.
+2. **Names** against `describe_graph` (planner-estimated counts, 20 sampled rows per label). A label or property key that is missing but close to an existing one gives a warning such as `Vertex label "Persn" does not exist in graph "movies". Did you mean "Person"?`. Property keys come from a sample, so they are only reported as not seen.
+3. **EXPLAIN** of the generated SQL. A database error becomes a problem with rule `database-error`, keeping the PostgreSQL code and message.
+
+`valid` is false only when a problem has severity `error`. In read-only mode a write clause is reported as a `read-only-mode` problem rather than refused. Nothing is ever written: planning runs in a read-only transaction that is rolled back, even when `AGE_READ_ONLY=false`. AGE creates a missing label while it parses `CREATE` and `MERGE`, which a read-only transaction forbids, so a query that would create a new label gets an `info` problem (`new-label`): its syntax was accepted, but it could not be planned.
+
+The error rules, each tested against AGE 1.7 in both its rejected and its accepted form:
+
+| Rule | Flags | AGE form |
+| --- | --- | --- |
+| `label-alternation` | `[:A|B]`, `(:A:B)` | `type(r) IN ['A', 'B']`, or `UNION` |
+| `merge-on-action` | `MERGE ... ON CREATE SET / ON MATCH SET` | `MERGE`, then `SET` with `coalesce` |
+| `call-subquery` | `CALL { ... }` | chain with `WITH`; `EXISTS { }` and `COUNT { }` work |
+| `apoc` | `apoc.*` | plain Cypher or SQL functions |
+| `foreach` | `FOREACH` | `UNWIND` |
+| `load-csv` | `LOAD CSV` | `load_labels_from_file`, or `UNWIND` over params |
+| `shortest-path` | `shortestPath`, `allShortestPaths` | bounded `[*1..n]` match ordered by `length(p)` |
+| `pattern-comprehension` | `[(a)-->(b) | b.x]` | `OPTIONAL MATCH` and `collect()` |
+| `list-predicate` | `reduce`, `any`, `all`, `none`, `single` | `UNWIND` and aggregate, or a list comprehension |
+| `bare-pattern-predicate` | `WHERE (a)-[:R]->()` | `WHERE exists((a)-[:R]->())` |
+
+Supported syntax is never flagged: `=~`, list comprehension, map projection, `CASE`, `OPTIONAL MATCH`, `UNWIND`, `UNION [ALL]`, `STARTS WITH`, `ENDS WITH`, `CONTAINS`, `EXISTS { }`, `COUNT { }`.
 
 ## Index advice
 

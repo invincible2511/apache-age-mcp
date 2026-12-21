@@ -61,7 +61,7 @@ afterEach(async () => {
 });
 
 describe("tool registration", () => {
-  it("exposes five tools with read-only hints", async () => {
+  it("exposes six tools with read-only hints", async () => {
     const c = await connect(new FakeDatabase());
     const { tools } = await c.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual([
@@ -70,6 +70,7 @@ describe("tool registration", () => {
       "get_vertex_neighbors",
       "list_graphs",
       "run_cypher",
+      "validate_cypher",
     ]);
     const run = tools.find((t) => t.name === "run_cypher")!;
     expect(run.annotations).toMatchObject({ readOnlyHint: true, destructiveHint: false, idempotentHint: true });
@@ -484,5 +485,71 @@ describe("instructions, prompts and resources", () => {
     });
     expect(db.calls.some((call) => call.sql.includes("count(*)"))).toBe(false);
     expect(db.calls.every((call) => call.session.readOnly)).toBe(true);
+  });
+});
+
+describe("validate_cypher", () => {
+  const label = (name: string, kind: "v" | "e") => ({ name, kind, schema: "g", table: name, estimate: 1 });
+  // describe_graph: graph id, labels, indexes, then one property sample per label.
+  const schema = (labels: ReturnType<typeof label>[], samples: unknown[][][]) => [
+    [{ graphid: "1" }],
+    labels,
+    [],
+    ...samples,
+  ];
+
+  it("plans in a read-only session that is rolled back, even when writes are enabled", async () => {
+    const db = new FakeDatabase([...schema([label("Person", "v")], [[{ properties: '{"name": "A"}' }]]), [["Result"]]]);
+    const c = await connect(db, { readOnly: false, maxRows: 3 });
+    const { json } = await call(c, "validate_cypher", { graph: "g", query: "CREATE (n:Person {name: 'x'}) RETURN n" });
+    expect(json).toMatchObject({ valid: true, writes: ["CREATE"], columns: ["n"], problems: [] });
+    expect(json.sql).toContain("ag_catalog.cypher('g'");
+    expect(db.calls.every((c) => c.session.readOnly)).toBe(true);
+    const explain = db.calls.filter((c) => c.sql.startsWith("EXPLAIN "));
+    expect(explain).toHaveLength(1);
+    expect(explain[0]!.session).toEqual({ readOnly: true, rollback: true });
+  });
+
+  it("turns a write in read-only mode into a problem instead of refusing", async () => {
+    const db = new FakeDatabase();
+    const c = await connect(db);
+    const { json, isError } = await call(c, "validate_cypher", { graph: "g", query: "MATCH (n) DELETE n" });
+    expect(isError).toBe(false);
+    expect(json.valid).toBe(false);
+    expect(json.problems).toMatchObject([{ rule: "read-only-mode", severity: "error" }]);
+  });
+
+  it("reports dialect problems with offsets against the text sent", async () => {
+    const db = new FakeDatabase([...schema([], []), []]);
+    const c = await connect(db);
+    const query = "  MATCH (a)-[r:A|B]->(b) RETURN r";
+    const { json } = await call(c, "validate_cypher", { graph: "g", query });
+    expect(json.valid).toBe(false);
+    expect(json.problems[0]).toMatchObject({ rule: "label-alternation", offset: query.indexOf("|") });
+  });
+
+  it("keeps the PostgreSQL code and message of an EXPLAIN failure", async () => {
+    const failing = new FakeDatabase();
+    failing.withSession = async () => {
+      throw Object.assign(new Error('syntax error at or near "x"'), { code: "42601", severity: "ERROR", position: "1" });
+    };
+    const c = await connect(failing);
+    const { json } = await call(c, "validate_cypher", { graph: "g", query: "RETURN 1" });
+    expect(json.valid).toBe(false);
+    expect(json.problems[0]).toMatchObject({ rule: "database-error", severity: "error" });
+    expect(json.problems[0].message).toContain('PostgreSQL error 42601: syntax error at or near "x"');
+  });
+
+  it("warns about a mistyped label with the closest name, as a warning that keeps valid true", async () => {
+    const db = new FakeDatabase([...schema([label("Person", "v")], [[{ properties: '{"name": "A"}' }]]), [["Result"]]]);
+    const c = await connect(db);
+    const { json } = await call(c, "validate_cypher", { graph: "g", query: "MATCH (n:Persn) RETURN n.nam" });
+    expect(json.valid).toBe(true);
+    expect(json.problems).toMatchObject([
+      { rule: "unknown-label", severity: "warning" },
+      { rule: "unknown-property", severity: "warning" },
+    ]);
+    expect(json.problems[0].message).toContain('Did you mean "Person"?');
+    expect(json.problems[1].message).toContain('Did you mean "name"?');
   });
 });

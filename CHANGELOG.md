@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The project follows [semantic versioning](https://semver.org/).
 
+## Unreleased
+
+### Added
+
+- `validate_cypher` tool: checks a query without running it and returns `valid`, `problems` (`rule`, `severity`, `message`, `fix`, `offset`), `writes`, `columns` and the generated SQL. It applies AGE 1.7 dialect rules (label alternation, `MERGE ... ON CREATE/MATCH SET`, `CALL { }`, `apoc.*`, `FOREACH`, `LOAD CSV`, `shortestPath`, pattern comprehension, `reduce`/`any`/`all`/`none`/`single`, bare pattern predicates in `WHERE`), suggests the closest existing label or property key, and finishes with an `EXPLAIN` in a read-only transaction that is always rolled back.
+
 ## 0.2.0
 
 All 0.1.0 tool names, arguments and output fields are unchanged; this release only adds to them.

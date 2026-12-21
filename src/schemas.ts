@@ -76,3 +76,19 @@ export const explainCypherOutput = z.looseObject({
     )
     .describe("Indexes that could replace sequential scans filtered on a property."),
 });
+
+export const validateCypherOutput = z.looseObject({
+  valid: z.boolean().describe("False when any problem has severity error."),
+  problems: z.array(
+    z.looseObject({
+      rule: z.string(),
+      severity: z.enum(["error", "warning", "info"]),
+      message: z.string(),
+      fix: z.string(),
+      offset: z.number().describe("Character offset in the query the problem refers to."),
+    }),
+  ),
+  writes: z.array(z.string()).describe("Write clauses found in the query."),
+  columns: z.array(z.string()),
+  sql: z.string().nullable().describe("The SQL run_cypher would execute, or null when validation stopped early."),
+});

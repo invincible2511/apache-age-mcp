@@ -10,6 +10,7 @@ import {
   explainCypherOutput,
   listGraphsOutput,
   runCypherOutput,
+  validateCypherOutput,
   vertexNeighborsOutput,
 } from "./schemas.js";
 import {
@@ -20,6 +21,7 @@ import {
   MAX_NEIGHBOR_DEPTH,
   runCypher,
   type ToolContext,
+  validateCypher,
 } from "./tools.js";
 
 const { version } = createRequire(import.meta.url)("../package.json") as { version: string };
@@ -54,7 +56,7 @@ export function serverInstructions({ readOnly, maxRows }: Pick<Config, "readOnly
     "",
     "Workflow: call list_graphs to find graph names, then describe_graph for the labels, property keys, " +
       "edge endpoints and indexes of one graph, then write Cypher for run_cypher. get_vertex_neighbors explores " +
-      "around one entity without Cypher; explain_cypher shows the plan of a slow query and suggests indexes.",
+      "around one entity without Cypher; explain_cypher shows the plan of a slow query and suggests indexes; validate_cypher checks a query against AGE's dialect and the graph's names without running it.",
     "",
     "AGE's Cypher dialect differs from Neo4j's:",
     "- No relationship type alternation such as [:A|B]. Match [r] and filter with type(r) IN ['A', 'B'], or use UNION.",
@@ -242,6 +244,22 @@ export function createServer(context: ToolContext): McpServer {
       annotations: { readOnlyHint: readOnly, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
     (args) => handle(() => explainCypher(context, args)),
+  );
+
+  server.registerTool(
+    "validate_cypher",
+    {
+      title: "Validate Cypher",
+      description:
+        "Check a Cypher query without running it. Reports syntax AGE 1.7 does not accept (each with the AGE form), " +
+        "labels and property keys missing from the graph with the closest existing name, and any error PostgreSQL " +
+        "raises when planning it. Nothing is written: planning runs in a read-only transaction that is rolled back. " +
+        "Call it before run_cypher when unsure; valid is false only when a problem has severity error.",
+      inputSchema: { graph, query, params, columns },
+      outputSchema: validateCypherOutput,
+      annotations: readOnlyTool,
+    },
+    (args) => handle(() => validateCypher(context, args)),
   );
 
   server.registerPrompt(

@@ -5,6 +5,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import pg from "pg";
 import type { StartedTestContainer } from "testcontainers";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { buildCypherSql } from "../../src/cypher.js";
 import { PgDatabase } from "../../src/db.js";
 import { createServer } from "../../src/server.js";
 
@@ -417,5 +418,122 @@ describe.skipIf(!enabled)("Apache AGE integration", () => {
     const { json } = await call(readWrite, "run_cypher", { graph: "mcp_scratch", query: "MATCH (n:L33) RETURN id(n) AS id, n" });
     expect(typeof json.rows[0].id).toBe("string");
     expect(json.rows[0].n.id).toBe(json.rows[0].id);
+  });
+
+  describe("validate_cypher", () => {
+    const labelNames = async () => {
+      const { rows } = await readWrite.db.withSession({ readOnly: true }, (session) =>
+        session.query<{ name: string }>(
+          "SELECT l.name::text AS name FROM ag_catalog.ag_label l JOIN ag_catalog.ag_graph g ON g.graphid = l.graph WHERE g.name = $1 ORDER BY 1",
+          ["movies"],
+        ),
+      );
+      return rows.map((row) => row.name);
+    };
+
+    // What AGE itself says about a query, independent of validate_cypher.
+    const ageAccepts = async (query: string) => {
+      const sql = `EXPLAIN ${buildCypherSql({ graph: "movies", cypher: query, columnCount: 1, withParams: false })}`;
+      try {
+        await readWrite.db.withSession({ readOnly: true, rollback: true }, (session) => session.queryArrays(sql));
+        return true;
+      } catch (error) {
+        const code = (error as { code?: string }).code;
+        if (code === "42601" || code === "42883") return false;
+        throw error;
+      }
+    };
+
+    const forms: [rule: string, rejected: string, accepted: string][] = [
+      ["label-alternation", "MATCH (a:Person)-[r:ACTED_IN|DIRECTED]->(m) RETURN r", "MATCH (a:Person)-[r]->(m) WHERE type(r) IN ['ACTED_IN', 'DIRECTED'] RETURN r"],
+      ["label-alternation", "MATCH (a:Person:Movie) RETURN a", "MATCH (a:Person) RETURN a"],
+      ["merge-on-action", "MERGE (a:Person {name: 'Zed'}) ON CREATE SET a.born = 1 RETURN a", "MERGE (a:Person {name: 'Zed'}) SET a.born = coalesce(a.born, 1) RETURN a"],
+      ["merge-on-action", "MERGE (a:Person {name: 'Zed'}) ON MATCH SET a.born = 1 RETURN a", "MERGE (a:Person {name: 'Zed'}) SET a.born = 1 RETURN a"],
+      ["call-subquery", "CALL { MATCH (a:Person) RETURN a } RETURN 1", "MATCH (a:Person) WITH a RETURN a"],
+      ["apoc", "RETURN apoc.text.join(['a', 'b'], ',')", "RETURN 'a,b'"],
+      ["foreach", "MATCH (a:Person) FOREACH (x IN [1] | SET a.z = x)", "UNWIND [1] AS x MATCH (a:Person) SET a.z = x RETURN a"],
+      ["load-csv", "LOAD CSV FROM 'file:///x.csv' AS row RETURN row", "UNWIND [1, 2] AS row RETURN row"],
+      ["shortest-path", "MATCH p = shortestPath((a:Person)-[*]->(b:Movie)) RETURN p", "MATCH p = (a:Person)-[*1..3]->(b:Movie) RETURN p ORDER BY length(p) LIMIT 1"],
+      ["pattern-comprehension", "MATCH (a:Person) RETURN [(a)-->(m) | m.title]", "MATCH (a:Person) OPTIONAL MATCH (a)-->(m) RETURN collect(m.title)"],
+      ["list-predicate", "RETURN reduce(s = 0, x IN [1, 2] | s + x)", "UNWIND [1, 2] AS x RETURN sum(x)"],
+      ["list-predicate", "RETURN any(x IN [1, 2] WHERE x > 1)", "RETURN size([x IN [1, 2] WHERE x > 1]) > 0"],
+      ["list-predicate", "RETURN all(x IN [1, 2] WHERE x > 0)", "RETURN size([x IN [1, 2] WHERE x <= 0]) = 0"],
+      ["list-predicate", "RETURN none(x IN [1, 2] WHERE x > 5)", "RETURN size([x IN [1, 2] WHERE x > 5]) = 0"],
+      ["list-predicate", "RETURN single(x IN [1, 2] WHERE x > 1)", "RETURN size([x IN [1, 2] WHERE x > 1]) = 1"],
+      ["bare-pattern-predicate", "MATCH (a:Person) WHERE (a)-[:ACTED_IN]->() RETURN a", "MATCH (a:Person) WHERE exists((a)-[:ACTED_IN]->()) RETURN a"],
+      ["bare-pattern-predicate", "MATCH (a:Person) WHERE NOT (a)-->(:Movie) RETURN a", "MATCH (a:Person) WHERE NOT exists((a)-->(:Movie)) RETURN a"],
+    ];
+
+    it.each(forms)("%s: AGE rejects the flagged form and accepts the fix (%#)", async (rule, rejected, accepted) => {
+      expect(await ageAccepts(rejected), `AGE should reject: ${rejected}`).toBe(false);
+      expect(await ageAccepts(accepted), `AGE should accept: ${accepted}`).toBe(true);
+
+      const bad = await call(readWrite, "validate_cypher", { graph: "movies", query: rejected });
+      expect(bad.json.problems.map((p: { rule: string }) => p.rule), rejected).toContain(rule);
+      expect(bad.json.valid).toBe(false);
+
+      const good = await call(readWrite, "validate_cypher", { graph: "movies", query: accepted });
+      expect(good.json.problems, accepted).toEqual([]);
+      expect(good.json.valid).toBe(true);
+    });
+
+    it("accepts syntax AGE supports", async () => {
+      const queries = [
+        "MATCH (p:Person) WHERE p.name =~ 'K.*' RETURN p.name",
+        "MATCH (p:Person) RETURN [x IN [1, 2, 3] | x * 2]",
+        "MATCH (p:Person) RETURN p {.name}",
+        "MATCH (p:Person) RETURN CASE WHEN p.born > 1960 THEN 1 ELSE 0 END",
+        "MATCH (p:Person) OPTIONAL MATCH (p)-[:DIRECTED]->(m) RETURN m",
+        "MATCH (p:Person) WHERE p.name STARTS WITH 'K' AND p.name ENDS WITH 's' AND p.name CONTAINS 'e' RETURN p.name",
+        "MATCH (p:Person) WHERE EXISTS { (p)-[:ACTED_IN]->() } RETURN p.name",
+        "MATCH (p:Person) RETURN COUNT { (p)-[:ACTED_IN]->() }",
+        "MATCH (p:Person) RETURN p.name UNION ALL MATCH (m:Movie) RETURN m.title",
+      ];
+      for (const query of queries) {
+        expect(await ageAccepts(query), query).toBe(true);
+        const { json } = await call(readWrite, "validate_cypher", { graph: "movies", query });
+        expect(json, query).toMatchObject({ valid: true, problems: [] });
+      }
+    });
+
+    it("does not create labels while validating CREATE and MERGE", async () => {
+      const before = await labelNames();
+      for (const query of ["CREATE (:NewLabel {x: 1})", "MERGE (:AnotherLabel {x: 1})", "MATCH (a:Person) CREATE (a)-[:NEW_EDGE]->(a)"]) {
+        const { json } = await call(readWrite, "validate_cypher", { graph: "movies", query });
+        expect(json.valid, query).toBe(true);
+      }
+      expect(await labelNames()).toEqual(before);
+    });
+
+    it("reports a PostgreSQL error as a problem with its code", async () => {
+      const { json } = await call(readOnly, "validate_cypher", { graph: "movies", query: "MATCH (a:Person) RETURN nosuchfn(a)" });
+      expect(json.valid).toBe(false);
+      expect(json.problems[0].rule).toBe("database-error");
+      expect(json.problems[0].message).toContain("PostgreSQL error 42883");
+    });
+
+    it("suggests the closest label and property key", async () => {
+      const { json } = await call(readOnly, "validate_cypher", {
+        graph: "movies",
+        query: "MATCH (p:Persn)-[:ACTED_IM]->(m:Movie) WHERE m.titel = 'x' RETURN p.name",
+      });
+      expect(json.valid).toBe(true);
+      expect(json.problems).toMatchObject([
+        { rule: "unknown-label", severity: "warning", message: expect.stringContaining('Did you mean "Person"?') },
+        { rule: "unknown-label", severity: "warning", message: expect.stringContaining('Did you mean "ACTED_IN"?') },
+        { rule: "unknown-property", severity: "warning", message: expect.stringContaining('Did you mean "title"?') },
+      ]);
+    });
+
+    it("turns a write into a problem in read-only mode", async () => {
+      const { json } = await call(readOnly, "validate_cypher", { graph: "movies", query: "CREATE (:Person {name: 'x'})" });
+      expect(json.valid).toBe(false);
+      expect(json.problems.map((p: { rule: string }) => p.rule)).toContain("read-only-mode");
+    });
+
+    it("reports an unknown graph as a problem", async () => {
+      const { json } = await call(readOnly, "validate_cypher", { graph: "nope", query: "MATCH (n:X) RETURN n" });
+      expect(json).toMatchObject({ valid: false, problems: [{ rule: "unknown-graph" }], sql: null });
+    });
   });
 });
