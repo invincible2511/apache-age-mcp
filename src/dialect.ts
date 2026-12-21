@@ -4,6 +4,8 @@ export type Severity = "error" | "warning" | "info";
 
 export interface DialectRule {
   id: string;
+  /** Example of the Neo4j form, for the cheat sheet. */
+  neo4j: string;
   severity: Severity;
   message: string;
   fix: string;
@@ -162,6 +164,7 @@ function bareWherePatterns({ tokens, parent, close }: TokenView): number[] {
 export const DIALECT_RULES: DialectRule[] = [
   {
     id: "label-alternation",
+    neo4j: "MATCH (a)-[r:A|B]->(b), MATCH (n:A:B)",
     severity: "error",
     message: `${NOT_IMPLEMENTED} several labels in one pattern element ([:A|B] or (:A:B)); each relationship or node takes one label.`,
     fix: "Match without the label and filter, e.g. MATCH (a)-[r]->(b) WHERE type(r) IN ['A', 'B'], or combine one query per label with UNION.",
@@ -169,6 +172,7 @@ export const DIALECT_RULES: DialectRule[] = [
   },
   {
     id: "merge-on-action",
+    neo4j: "MERGE (n:P {id: 1}) ON CREATE SET n.new = true ON MATCH SET n.seen = true",
     severity: "error",
     message: `${NOT_IMPLEMENTED} MERGE ... ON CREATE SET / ON MATCH SET.`,
     fix: "Use MERGE on its own, then SET the properties, using coalesce(n.prop, value) to keep an existing value.",
@@ -176,6 +180,7 @@ export const DIALECT_RULES: DialectRule[] = [
   },
   {
     id: "call-subquery",
+    neo4j: "CALL { MATCH (n) RETURN n } RETURN n",
     severity: "error",
     message: `${NOT_IMPLEMENTED} CALL { ... } subqueries; CALL takes a function.`,
     fix: "Chain the parts with WITH. EXISTS { } and COUNT { } subqueries are supported.",
@@ -183,6 +188,7 @@ export const DIALECT_RULES: DialectRule[] = [
   },
   {
     id: "apoc",
+    neo4j: "CALL apoc.create.node(['P'], {}) / apoc.text.join(...)",
     severity: "error",
     message: "apoc.* procedures and functions are not available in Apache AGE.",
     fix: "Use plain Cypher, or an AGE or PostgreSQL function.",
@@ -196,6 +202,7 @@ export const DIALECT_RULES: DialectRule[] = [
   },
   {
     id: "foreach",
+    neo4j: "FOREACH (x IN xs | CREATE (:P {v: x}))",
     severity: "error",
     message: `${NOT_IMPLEMENTED} FOREACH.`,
     fix: "Use UNWIND to iterate over a list, then CREATE, MERGE or SET on each element.",
@@ -203,6 +210,7 @@ export const DIALECT_RULES: DialectRule[] = [
   },
   {
     id: "load-csv",
+    neo4j: "LOAD CSV FROM 'file.csv' AS row",
     severity: "error",
     message: `${NOT_IMPLEMENTED} LOAD CSV.`,
     fix: "Load files with AGE's load_labels_from_file and load_edges_from_file, or pass rows as params and use UNWIND.",
@@ -210,6 +218,7 @@ export const DIALECT_RULES: DialectRule[] = [
   },
   {
     id: "shortest-path",
+    neo4j: "shortestPath((a)-[*]-(b))",
     severity: "error",
     message: `${NOT_IMPLEMENTED} shortestPath() or allShortestPaths().`,
     fix: "Match a bounded variable-length path, e.g. MATCH p = (a)-[*1..6]->(b) RETURN p ORDER BY length(p) LIMIT 1.",
@@ -217,6 +226,7 @@ export const DIALECT_RULES: DialectRule[] = [
   },
   {
     id: "pattern-comprehension",
+    neo4j: "[(a)-->(b) | b.name]",
     severity: "error",
     message: `${NOT_IMPLEMENTED} pattern comprehension ([(a)-->(b) | b.name]).`,
     fix: "MATCH the pattern and collect() the expression, with OPTIONAL MATCH if rows without a match must be kept.",
@@ -224,6 +234,7 @@ export const DIALECT_RULES: DialectRule[] = [
   },
   {
     id: "list-predicate",
+    neo4j: "any(x IN xs WHERE x > 1), reduce(s = 0, x IN xs | s + x)",
     severity: "error",
     message: `${NOT_IMPLEMENTED} reduce(), any(), all(), none() or single().`,
     fix: "UNWIND the list and aggregate (count, sum, collect), or use a list comprehension such as size([x IN xs WHERE x > 1]) > 0.",
@@ -231,6 +242,7 @@ export const DIALECT_RULES: DialectRule[] = [
   },
   {
     id: "bare-pattern-predicate",
+    neo4j: "MATCH (a) WHERE (a)-[:R]->()",
     severity: "error",
     message: `${NOT_IMPLEMENTED} a bare pattern as a WHERE predicate.`,
     fix: "Wrap the pattern in exists(), e.g. WHERE exists((a)-[:R]->()).",

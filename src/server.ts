@@ -5,6 +5,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import type { Config } from "./config.js";
 import { z } from "zod";
 import { DIALECT_RULES } from "./dialect.js";
+import { dialectCheatSheet, writeCypherPrompt } from "./prompts.js";
 import { formatError, isPgError, UserError } from "./errors.js";
 import {
   cypherToSqlOutput,
@@ -307,6 +308,33 @@ export function createServer(context: ToolContext): McpServer {
         },
       ],
     }),
+  );
+
+  server.registerPrompt(
+    "write_cypher",
+    {
+      title: "Write Cypher",
+      description: "Write an AGE Cypher query for a question, with the graph schema, dialect rules and starter queries.",
+      argsSchema: {
+        question: z.string().min(1).max(2000).describe("What you want to find out, in plain language."),
+        graph: completable(z.string().min(1).max(63).describe("Graph name to query."), completeGraph),
+      },
+    },
+    async ({ question, graph: name }) => {
+      const schema = await describeGraph(context, { graph: name, sampleSize: 20, exactCounts: false });
+      return { messages: [{ role: "user", content: { type: "text", text: writeCypherPrompt(question, schema) } }] };
+    },
+  );
+
+  server.registerResource(
+    "dialect",
+    "age://dialect",
+    {
+      title: "AGE Cypher dialect",
+      description: "What Apache AGE 1.7 does not accept from Neo4j Cypher, the AGE form of each, and what is supported.",
+      mimeType: "text/markdown",
+    },
+    async (uri) => ({ contents: [{ uri: uri.href, mimeType: "text/markdown", text: dialectCheatSheet() }] }),
   );
 
   server.registerResource(

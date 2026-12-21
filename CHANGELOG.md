@@ -12,6 +12,10 @@ All notable changes to this project are documented here. The project follows [se
 
 - `cypher_to_sql` tool: turns a query into the SQL an application runs, without touching the database. It returns the `SELECT * FROM ag_catalog.cypher(...) AS (...)` statement with the column list from `RETURN`, the `$name` parameters found and how to bind them as one agtype map in `$1`, and the `LOAD 'age'` and `search_path` setup statements. `RETURN *` and queries without `RETURN` need `columns`.
 
+- `write_cypher` prompt: takes a `question` and a `graph` (completable) and returns the graph's schema, the dialect cheat sheet, starter queries built from its real edge endpoint patterns, and the validate, run, convert-to-SQL workflow.
+
+- `age://dialect` resource: a static Markdown cheat sheet generated from the dialect rule table, with the Neo4j form, the AGE 1.7 limitation and the AGE form of each rule, and the syntax that is supported.
+
 ## 0.2.0
 
 All 0.1.0 tool names, arguments and output fields are unchanged; this release only adds to them.

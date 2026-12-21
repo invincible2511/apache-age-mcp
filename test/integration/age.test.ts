@@ -197,6 +197,23 @@ describe.skipIf(!enabled)("Apache AGE integration", () => {
     expect(completion.values).toEqual(["movies"]);
   });
 
+  it("write_cypher offers starter queries that run against the graph", async () => {
+    const prompt = await readOnly.client.getPrompt({
+      name: "write_cypher",
+      arguments: { question: "Who acted in which movie?", graph: "movies" },
+    });
+    const text = (prompt.messages[0]!.content as { text: string }).text;
+    expect(text).toContain("[:ACTED_IN]");
+    const starters = text.split("```cypher")[1]!.split("```")[0]!.trim().split(String.fromCharCode(10));
+    expect(starters).toContain("MATCH (a:Person)-[r:ACTED_IN]->(b:Movie) RETURN a, r, b LIMIT 10");
+    for (const query of starters) {
+      const { isError, text: out } = await call(readOnly, "run_cypher", { graph: "movies", query });
+      expect(isError, query + ": " + out).toBe(false);
+    }
+    const { json } = await call(readOnly, "run_cypher", { graph: "movies", query: starters[0]! });
+    expect((json.rows as unknown[]).length).toBeGreaterThan(0);
+  });
+
   it("reports unknown graphs", async () => {
     const result = await call(readOnly, "describe_graph", { graph: "no_such_graph" });
     expect(result.isError).toBe(true);

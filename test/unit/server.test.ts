@@ -489,6 +489,13 @@ describe("instructions, prompts and resources", () => {
     const { prompts } = await c.listPrompts();
     expect(prompts).toEqual([
       expect.objectContaining({ name: "explore_graph", arguments: [expect.objectContaining({ name: "graph", required: true })] }),
+      expect.objectContaining({
+        name: "write_cypher",
+        arguments: [
+          expect.objectContaining({ name: "question", required: true }),
+          expect.objectContaining({ name: "graph", required: true }),
+        ],
+      }),
     ]);
 
     const completion = await c.complete({ ref: { type: "ref/prompt", name: "explore_graph" }, argument: { name: "graph", value: "mo" } });
@@ -511,7 +518,7 @@ describe("instructions, prompts and resources", () => {
     const c = await connect(db);
     const completion = await c.complete({ ref: { type: "ref/prompt", name: "explore_graph" }, argument: { name: "graph", value: "" } });
     expect(completion.completion.values).toEqual([]);
-    expect((await c.listResources()).resources).toEqual([]);
+    expect((await c.listResources()).resources.map((r) => r.uri)).toEqual(["age://dialect"]);
     expect((await c.listResourceTemplates()).resourceTemplates).toHaveLength(1);
   });
 
@@ -531,6 +538,7 @@ describe("instructions, prompts and resources", () => {
 
     const { resources } = await c.listResources();
     expect(resources).toEqual([
+      expect.objectContaining({ uri: "age://dialect", mimeType: "text/markdown" }),
       expect.objectContaining({ uri: "age://graphs/movies/schema", name: "movies schema", mimeType: "application/json" }),
     ]);
 
@@ -544,6 +552,76 @@ describe("instructions, prompts and resources", () => {
     });
     expect(db.calls.some((call) => call.sql.includes("count(*)"))).toBe(false);
     expect(db.calls.every((call) => call.session.readOnly)).toBe(true);
+  });
+});
+
+describe("write_cypher prompt and age://dialect resource", () => {
+  const label = (name: string, kind: "v" | "e") => ({ name, kind, schema: "g", table: name, estimate: 5 });
+  const moviesSchema = () =>
+    [
+      [{ graphid: "1" }],
+      [label("Person", "v"), label("Odd name", "v"), label("ACTED_IN", "e")],
+      [],
+      [{ properties: '{"name": "A", "born": 1}' }, { properties: '{"name": "B"}' }],
+      [{ properties: '{"x": 1}' }],
+      [{ properties: '{"roles": ["a"]}' }],
+      [{ from: "Person", to: "Odd name", sampled: 3 }],
+    ] as unknown as unknown[][][];
+
+  it("serves the dialect cheat sheet without touching the database", async () => {
+    const db = new FakeDatabase();
+    const c = await connect(db);
+    const { resources } = await c.listResources();
+    expect(resources).toEqual([expect.objectContaining({ uri: "age://dialect", mimeType: "text/markdown" })]);
+    const before = db.calls.length;
+    const { contents } = await c.readResource({ uri: "age://dialect" });
+    expect(db.calls).toHaveLength(before);
+    expect(contents[0]).toMatchObject({ uri: "age://dialect", mimeType: "text/markdown" });
+    const text = (contents[0] as { text: string }).text;
+    for (const rule of DIALECT_RULES) {
+      expect(text, rule.id).toContain(rule.id);
+      expect(text, rule.id).toContain(rule.neo4j);
+      expect(text, rule.id).toContain(rule.message);
+      expect(text, rule.id).toContain(rule.fix);
+    }
+    expect(text).toContain("Supported and never flagged");
+    expect(text).toContain("STARTS WITH");
+  });
+
+  it("embeds the schema, dialect, starter queries and workflow in a read-only session", async () => {
+    const db = new FakeDatabase(moviesSchema());
+    const c = await connect(db, { readOnly: false, maxRows: 3 });
+    const prompt = await c.getPrompt({ name: "write_cypher", arguments: { question: "Who acted in what?", graph: "g" } });
+    const text = (prompt.messages[0]!.content as { text: string }).text;
+    expect(text).toContain("Who acted in what?");
+    expect(text).toContain("(:Person) ~5 rows; born: number?, name: string");
+    expect(text).toContain("[:ACTED_IN] ~5 rows; (:Person)->(:`Odd name`)");
+    expect(text).toContain("MATCH (a:Person)-[r:ACTED_IN]->(b:`Odd name`) RETURN a, r, b LIMIT 10");
+    expect(text).toContain("MATCH (n:Person) RETURN n LIMIT 10");
+    for (const rule of DIALECT_RULES) expect(text, rule.id).toContain(rule.id);
+    expect(text).toMatch(/validate_cypher[^]*run_cypher[^]*cypher_to_sql/);
+    expect(text).toContain("read-only");
+    expect(db.calls.length).toBeGreaterThan(0);
+    expect(db.calls.every((call) => call.session.readOnly)).toBe(true);
+  });
+
+  it("completes the graph argument and returns no completions on database errors", async () => {
+    const db = new FakeDatabase([[{ name: "movies" }, { name: "music" }]] as unknown as unknown[][][]);
+    const c = await connect(db);
+    const completion = await c.complete({ ref: { type: "ref/prompt", name: "write_cypher" }, argument: { name: "graph", value: "mov" } });
+    expect(completion.completion.values).toEqual(["movies"]);
+    expect(db.calls[0]!.session).toEqual({ readOnly: true });
+    await c.close();
+
+    const broken: Database = {
+      async withSession() {
+        throw new Error("connection refused");
+      },
+      async close() {},
+    };
+    const c2 = await connect(broken);
+    const empty = await c2.complete({ ref: { type: "ref/prompt", name: "write_cypher" }, argument: { name: "graph", value: "" } });
+    expect(empty.completion.values).toEqual([]);
   });
 });
 

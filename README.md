@@ -247,6 +247,8 @@ Besides tools, the server offers:
 
 - **Instructions.** On connection, clients receive a short guide: the `list_graphs`, `describe_graph`, `run_cypher` workflow, the AGE dialect traps (no `[:A|B]` alternation, `exists()` for pattern predicates, one statement per call, `RETURN *` needs `columns`), whether the server is read-only, and the row cap. Many clients add this to the model's context.
 - **The `explore_graph` prompt.** Takes a `graph` argument, with completion of graph names, and asks the model to describe the graph, sample its data and suggest questions it can answer.
+- **The `write_cypher` prompt.** Takes a plain-language `question` and a `graph` (with completion of graph names). The prompt text carries the graph's schema (estimated counts, sampled property keys, edge endpoints), the dialect cheat sheet, starter queries built from the graph's real edge patterns (labels with unusual characters are quoted with backticks), and the workflow: `validate_cypher`, then `run_cypher`, then `cypher_to_sql` for application code. The schema is read in a read-only session.
+- **The `age://dialect` resource.** A static Markdown cheat sheet generated from the dialect rule table: for each rule the Neo4j form, that AGE 1.7 does not accept it, and the AGE form, plus the syntax that is supported and never flagged. It needs no database access.
 - **The `age://graphs/{graph}/schema` resource.** One JSON resource per graph, listed from `list_graphs`, containing the `describe_graph` output with planner-estimated counts (`exact_counts: false`) so reading it stays cheap. Resources and completions are always read in read-only transactions.
 
 ## Security model
