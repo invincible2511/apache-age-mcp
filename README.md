@@ -43,7 +43,7 @@ The server is published on npm as [`apache-age-mcp`](https://www.npmjs.com/packa
 npx -y apache-age-mcp
 ```
 
-To pin a version, use `npx -y apache-age-mcp@0.2.0`. To install it globally instead, run `npm install -g apache-age-mcp` and use `apache-age-mcp` as the command in the client configurations below.
+To pin a version, use `npx -y apache-age-mcp@0.3.0`. To install it globally instead, run `npm install -g apache-age-mcp` and use `apache-age-mcp` as the command in the client configurations below.
 
 ## Quick start
 
