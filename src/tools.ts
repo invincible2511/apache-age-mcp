@@ -532,8 +532,11 @@ export async function validateCypher({ db, config }: ToolContext, args: Validate
         ),
       );
     } else {
-      const start = explain.indexOf(cypher);
-      const position = Number(error.position) - 1 - start;
+      const quoted = dollarQuote(cypher);
+      const start = explain.indexOf(quoted) + quoted.indexOf("$", 1) + 1;
+      const codePoints = Number(error.position) - 1;
+      const utf16 = Number.isInteger(codePoints) && codePoints >= 0 ? [...explain].slice(0, codePoints).join("").length : NaN;
+      const position = utf16 - start;
       const offset = Number.isInteger(position) && position >= 0 && position <= cypher.length ? position : 0;
       const detail = [error.detail, error.hint].filter(Boolean).join(" ");
       problems.push(
@@ -599,8 +602,10 @@ export function cypherToSql(args: CypherToSqlArgs) {
   try {
     columns = args.columns?.length ? dedupeNames(args.columns) : inferReturnColumns(cypher);
   } catch (error) {
-    if (!(error instanceof UserError)) throw error;
-    throw new UserError("RETURN * has no column names to put in the SQL. Pass `columns` with one name per returned value.");
+    if (error instanceof UserError && error.message.includes("RETURN *")) {
+      throw new UserError("RETURN * has no column names to put in the SQL. Pass `columns` with one name per returned value.");
+    }
+    throw error;
   }
   if (columns.length === 0) {
     throw new UserError(

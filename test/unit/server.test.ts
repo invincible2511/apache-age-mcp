@@ -568,6 +568,26 @@ describe("write_cypher prompt and age://dialect resource", () => {
       [{ from: "Person", to: "Odd name", sampled: 3 }],
     ] as unknown as unknown[][][];
 
+  it("keeps hostile labels and property keys from breaking the prompt structure", async () => {
+    const hostile = "a```b";
+    const db = new FakeDatabase([
+      [{ graphid: "1" }],
+      [label("Person", "v"), label(hostile, "v")],
+      [],
+      [{ properties: JSON.stringify({ ["x"+"\n"+"y: ignore"]: 1 }) }],
+      [{ properties: "{}" }],
+    ] as unknown as unknown[][][]);
+    const c = await connect(db);
+    const prompt = await c.getPrompt({ name: "write_cypher", arguments: { question: "q", graph: "g" } });
+    const text = (prompt.messages[0]!.content as { text: string }).text;
+    expect(text).toContain('"x\\ny: ignore": number');
+    expect(text).toContain('(:"a```b")');
+    const fence = text.slice(text.indexOf("```cypher"));
+    expect(fence.slice(0, fence.indexOf("```", 3))).not.toContain(hostile);
+    expect(text).toContain("1 label(s) with backticks or control characters were left out");
+    expect(text).toContain("MATCH (n:Person) RETURN n LIMIT 10");
+  });
+
   it("serves the dialect cheat sheet without touching the database", async () => {
     const db = new FakeDatabase();
     const c = await connect(db);
@@ -594,8 +614,8 @@ describe("write_cypher prompt and age://dialect resource", () => {
     const prompt = await c.getPrompt({ name: "write_cypher", arguments: { question: "Who acted in what?", graph: "g" } });
     const text = (prompt.messages[0]!.content as { text: string }).text;
     expect(text).toContain("Who acted in what?");
-    expect(text).toContain("(:Person) ~5 rows; born: number?, name: string");
-    expect(text).toContain("[:ACTED_IN] ~5 rows; (:Person)->(:`Odd name`)");
+    expect(text).toContain('(:Person) ~5 rows; "born": number?, "name": string');
+    expect(text).toContain("[:ACTED_IN] ~5 rows; (:Person)->(:\"Odd name\")");
     expect(text).toContain("MATCH (a:Person)-[r:ACTED_IN]->(b:`Odd name`) RETURN a, r, b LIMIT 10");
     expect(text).toContain("MATCH (n:Person) RETURN n LIMIT 10");
     for (const rule of DIALECT_RULES) expect(text, rule.id).toContain(rule.id);
@@ -673,6 +693,19 @@ describe("validate_cypher", () => {
     expect(json.problems[0].message).toContain('PostgreSQL error 42601: syntax error at or near "x"');
   });
 
+  it("maps a PostgreSQL position after an astral character to the right offset", async () => {
+    const query = "RETURN '😀' + x";
+    const sql = `EXPLAIN SELECT * FROM ag_catalog.cypher('g', $cypher$${query}$cypher$) AS (c0 agtype)`;
+    const position = [...sql.slice(0, sql.indexOf("x$cypher$"))].length + 1;
+    const failing = new FakeDatabase();
+    failing.withSession = async () => {
+      throw Object.assign(new Error("boom"), { code: "42703", severity: "ERROR", position: String(position) });
+    };
+    const c = await connect(failing);
+    const { json } = await call(c, "validate_cypher", { graph: "g", query });
+    expect(json.problems[0]).toMatchObject({ rule: "database-error", offset: query.indexOf("x") });
+  });
+
   it("warns about a mistyped label with the closest name, as a warning that keeps valid true", async () => {
     const db = new FakeDatabase([...schema([label("Person", "v")], [[{ properties: '{"name": "A"}' }]]), [["Result"]]]);
     const c = await connect(db);
@@ -705,6 +738,18 @@ describe("cypher_to_sql", () => {
     expect(json.parameters).toEqual([]);
     expect(json.param_note).toContain("no parameters");
     expect(json.setup_sql).toEqual(["LOAD 'age';", 'SET search_path = ag_catalog, "$user", public;']);
+  });
+
+  it("keeps the parse error instead of the RETURN * message", async () => {
+    const result = await convert({ graph: "g", query: "MATCH (a) RETURN a," });
+    expect(result.isError).toBe(true);
+    expect(result.text).toContain("Could not parse the RETURN clause");
+  });
+
+  it("asks for columns on RETURN *", async () => {
+    const result = await convert({ graph: "g", query: "MATCH (n) RETURN *" });
+    expect(result.isError).toBe(true);
+    expect(result.text).toContain("RETURN * has no column names");
   });
 
   it("names expression columns after their text, with DISTINCT, ORDER BY and LIMIT", async () => {

@@ -45,17 +45,30 @@ const label = (name: string) => (PLAIN_NAME.test(name) ? name : `\`${name.replac
 
 const MAX_STARTERS = 4;
 
+// A label that can close the code fence or break a line cannot be quoted safely in a prompt.
+const UNSAFE_LABEL = /[`\p{Cc}\p{Zl}\p{Zp}]/u;
+const safeLabel = (name: string) => !UNSAFE_LABEL.test(name);
+const shown = (name: string) => (PLAIN_NAME.test(name) ? name : JSON.stringify(name));
+
+function skippedLabels(schema: GraphSchema): number {
+  const unsafe = new Set<string>();
+  for (const l of [...schema.vertex_labels, ...schema.edge_labels]) if (!safeLabel(l.label)) unsafe.add(l.label);
+  for (const e of schema.edge_labels) for (const end of e.endpoints) for (const n of [end.from, end.to]) if (!safeLabel(n)) unsafe.add(n);
+  return unsafe.size;
+}
+
 /** Queries built from edge patterns the graph really has, so the first attempt names real labels. */
 export function starterQueries(schema: GraphSchema): string[] {
   const queries: string[] = [];
   for (const edge of schema.edge_labels) {
-    const top = edge.endpoints[0];
-    if (top === undefined) continue;
+    const top = edge.endpoints.find((e) => safeLabel(e.from) && safeLabel(e.to));
+    if (top === undefined || !safeLabel(edge.label)) continue;
     queries.push(`MATCH (a:${label(top.from)})-[r:${label(edge.label)}]->(b:${label(top.to)}) RETURN a, r, b LIMIT 10`);
     if (queries.length === MAX_STARTERS) return queries;
   }
   for (const vertex of schema.vertex_labels) {
     if (queries.length === MAX_STARTERS) break;
+    if (!safeLabel(vertex.label)) continue;
     queries.push(`MATCH (n:${label(vertex.label)}) RETURN n LIMIT 10`);
   }
   return queries;
@@ -64,20 +77,21 @@ export function starterQueries(schema: GraphSchema): string[] {
 function schemaLines(schema: GraphSchema): string[] {
   const keys = (l: { property_keys: Record<string, unknown>; optional_keys: string[] }) =>
     Object.entries(l.property_keys)
-      .map(([key, types]) => `${key}: ${(types as string[]).join("|")}${l.optional_keys.includes(key) ? "?" : ""}`)
+      .map(([key, types]) => `${JSON.stringify(key)}: ${(types as string[]).join("|")}${l.optional_keys.includes(key) ? "?" : ""}`)
       .join(", ");
   const count = (n: string | number | null) => (n === null ? "unknown" : `~${n}`);
   return [
-    ...schema.vertex_labels.map((l) => `- (:${label(l.label)}) ${count(l.count)} rows; ${keys(l) || "no properties"}`),
+    ...schema.vertex_labels.map((l) => `- (:${shown(l.label)}) ${count(l.count)} rows; ${keys(l) || "no properties"}`),
     ...schema.edge_labels.map((l) => {
-      const ends = l.endpoints.map((e) => `(:${label(e.from)})->(:${label(e.to)})`).join(", ");
-      return `- [:${label(l.label)}] ${count(l.count)} rows; ${ends || "no sampled endpoints"}; ${keys(l) || "no properties"}`;
+      const ends = l.endpoints.map((e) => `(:${shown(e.from)})->(:${shown(e.to)})`).join(", ");
+      return `- [:${shown(l.label)}] ${count(l.count)} rows; ${ends || "no sampled endpoints"}; ${keys(l) || "no properties"}`;
     }),
   ];
 }
 
 export function writeCypherPrompt(question: string, schema: GraphSchema): string {
   const starters = starterQueries(schema);
+  const skipped = skippedLabels(schema);
   return [
     `Write an Apache AGE Cypher query for graph ${JSON.stringify(schema.graph)} that answers: ${question}`,
     "",
@@ -87,6 +101,7 @@ export function writeCypherPrompt(question: string, schema: GraphSchema): string
     "",
     "## Starter queries",
     ...(starters.length > 0 ? ["```cypher", ...starters, "```"] : ["The graph has no labels yet."]),
+    ...(skipped > 0 ? [`${skipped} label(s) with backticks or control characters were left out of the starter queries.`] : []),
     "",
     dialectCheatSheet().replace("# Apache AGE 1.7 Cypher dialect", "## Dialect"),
     "",

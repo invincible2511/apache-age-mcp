@@ -530,6 +530,12 @@ describe.skipIf(!enabled)("Apache AGE integration", () => {
       expect(await labelNames()).toEqual(before);
     });
 
+    it("accepts a parenthesized expression inside a list literal", async () => {
+      const { json } = await call(readOnly, "validate_cypher", { graph: "movies", query: "RETURN [(1) - 1, 2]" });
+      expect(json.valid).toBe(true);
+      expect(json.problems).toEqual([]);
+    });
+
     it("reports a PostgreSQL error as a problem with its code", async () => {
       const { json } = await call(readOnly, "validate_cypher", { graph: "movies", query: "MATCH (a:Person) RETURN nosuchfn(a)" });
       expect(json.valid).toBe(false);

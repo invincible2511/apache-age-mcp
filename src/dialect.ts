@@ -107,15 +107,25 @@ function pathFunctions(view: TokenView): number[] {
   return keywordAt(view, ["SHORTESTPATH", "ALLSHORTESTPATHS"], (next) => isSym(next, "("));
 }
 
-function patternComprehension({ tokens, close }: TokenView): number[] {
+function startsRelationship(tokens: Token[], i: number): boolean {
+  const next = tokens[i + 1];
+  if (isSym(tokens[i], "-")) return isSym(next, "[") || isSym(next, "-") || isSym(next, ">");
+  return isSym(tokens[i], "<") && isSym(next, "-");
+}
+
+function patternComprehension({ tokens, parent, close }: TokenView): number[] {
   const found: number[] = [];
   tokens.forEach((token, i) => {
     if (!isSym(token, "[") || isSym(tokens[i - 1], "-")) return;
     let first = i + 1;
     if (tokens[first]?.kind === "word" && isSym(tokens[first + 1], "=")) first += 2;
     if (!isSym(tokens[first], "(")) return;
-    const after = tokens[close[first]! + 1];
-    if (isSym(after, "-") || isSym(after, "<")) found.push(token.start);
+    const inner = tokens[first + 1];
+    if (inner?.kind !== "word" && !isSym(inner, ":") && !isSym(inner, ")")) return;
+    if (!startsRelationship(tokens, close[first]! + 1)) return;
+    const end = close[i]! === -1 ? tokens.length : close[i]!;
+    const hasBar = tokens.some((t, j) => j > i && j < end && parent[j] === i && isSym(t, "|"));
+    if (hasBar) found.push(token.start);
   });
   return found;
 }
