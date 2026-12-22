@@ -15,10 +15,11 @@ This is the plan for apache-age-mcp. It describes direction, not promises: there
 | --- | --- | --- |
 | 0.1.0 | Explore and query | `list_graphs`, `describe_graph`, `run_cypher`, `get_vertex_neighbors`, `explain_cypher`; read-only mode, row limits and statement timeouts. |
 | 0.2.0 | Understand the graph | Structured output for every tool; server instructions; `explore_graph` prompt; schema resource; index inspection and index suggestions; sampling details in `describe_graph`; release automation with npm provenance and the MCP Registry. |
+| 0.3.0 | Write correct AGE Cypher | `validate_cypher` with AGE 1.7 dialect rules and schema name checks; fix hints in syntax errors; `cypher_to_sql` for application code; `write_cypher` prompt; `age://dialect` resource. |
 
 ## 0.3.0: write correct AGE Cypher and use it from application code
 
-Planned. Most problems people hit with AGE come from Cypher written for Neo4j and from the SQL wrapper AGE requires. This release targets both.
+Released in 0.3.0. Most problems people hit with AGE come from Cypher written for Neo4j and from the SQL wrapper AGE requires. This release targets both.
 
 ### `validate_cypher` tool
 
