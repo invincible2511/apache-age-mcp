@@ -1,0 +1,14 @@
+{
+  "name": "apache-age-mcp",
+  "description": "Apache AGE MCP server for Claude Code",
+  "owner": {
+    "name": "invincible2511"
+  },
+  "plugins": [
+    {
+      "name": "apache-age-mcp",
+      "source": "./plugin",
+      "description": "Explore and query Apache AGE graphs in PostgreSQL with Cypher, read-only by default."
+    }
+  ]
+}

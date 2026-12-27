@@ -35,7 +35,7 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - name: Check that the tag, package.json and server.json versions match
+      - name: Check that the tag, package.json, server.json and plugin versions match
         run: node scripts/check-version.mjs "$GITHUB_REF_NAME"
       - run: npm run lint
       - run: npm run typecheck

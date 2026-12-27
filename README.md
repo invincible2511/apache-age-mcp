@@ -48,6 +48,19 @@ To pin a version, use `npx -y apache-age-mcp@0.3.0`. To install it globally inst
 
 The server is also listed on [Glama](https://glama.ai/mcp/servers/invincible2511/apache-age-mcp), where you can browse its tools, check its quality score and try it in the [MCP Inspector](https://glama.ai/mcp/inspector) before installing.
 
+## Install as a Claude Code plugin
+
+This repository is also a plugin marketplace. In Claude Code, run:
+
+```
+/plugin marketplace add invincible2511/apache-age-mcp
+/plugin install apache-age-mcp@apache-age-mcp
+```
+
+Then set the connection string with `/plugin configure apache-age-mcp@apache-age-mcp` and restart Claude Code. The **Database URL** (`DATABASE_URL`) is required and is kept in Claude Code's credential store, not in `settings.json`. Read-only mode (`AGE_READ_ONLY`), maximum rows (`AGE_MAX_ROWS`) and statement timeout (`AGE_STATEMENT_TIMEOUT_MS`) are optional. The plugin takes these four from its own options, not from your shell environment.
+
+The plugin starts a pinned version of the npm package with `npx`, so Node.js 22 or later is needed. The first start downloads the package; if it times out, reconnect from `/mcp`.
+
 ## Quick start
 
 Start a local AGE database seeded with a small movies graph (optional, if you do not have one yet):

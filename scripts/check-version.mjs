@@ -1,5 +1,5 @@
-// Fails unless package.json, package-lock.json and server.json agree on the version and
-// server name, and, when a tag such as v1.2.3 is given, the tag matches that version.
+// Fails unless package.json, package-lock.json, server.json and the Claude Code plugin agree on
+// the version and server name, and, when a tag such as v1.2.3 is given, the tag matches that version.
 //   node scripts/check-version.mjs [tag]
 import { readFileSync } from "node:fs";
 import process from "node:process";
@@ -9,6 +9,10 @@ const read = (file) => JSON.parse(readFileSync(new URL(`../${file}`, import.meta
 const pkg = read("package.json");
 const lock = read("package-lock.json");
 const server = read("server.json");
+const plugin = read("plugin/.claude-plugin/plugin.json");
+const pinned = Object.values(read("plugin/.mcp.json").mcpServers)
+  .flatMap((s) => s.args)
+  .find((arg) => arg.startsWith(`${pkg.name}@`));
 const npmPackage = server.packages?.find((p) => p.registryType === "npm" && p.identifier === pkg.name);
 
 const checks = [
@@ -16,6 +20,8 @@ const checks = [
   ['package-lock.json packages[""].version', lock.packages?.[""]?.version],
   ["server.json version", server.version],
   ["server.json npm package version", npmPackage?.version],
+  ["plugin.json version", plugin.version],
+  ["plugin/.mcp.json pinned npm version", pinned?.slice(pkg.name.length + 1)],
 ];
 const tag = process.argv[2];
 if (tag) checks.push(["tag", tag.replace(/^v/, "")]);

@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The project follows [semantic versioning](https://semver.org/).
 
+## Unreleased
+
+### Added
+
+- Claude Code plugin: the repository is a plugin marketplace (`/plugin marketplace add invincible2511/apache-age-mcp`) whose plugin starts the pinned npm version and asks for the database URL and limits.
+
 ## 0.3.0
 
 ### Added

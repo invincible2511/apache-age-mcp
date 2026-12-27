@@ -1,0 +1,45 @@
+{
+  "name": "apache-age-mcp",
+  "displayName": "Apache AGE",
+  "version": "0.3.0",
+  "description": "Explore and query Apache AGE graphs in PostgreSQL with Cypher, read-only by default.",
+  "author": {
+    "name": "Ajinkya Ashokrao Pawar",
+    "url": "https://github.com/invincible2511"
+  },
+  "homepage": "https://github.com/invincible2511/apache-age-mcp#readme",
+  "repository": "https://github.com/invincible2511/apache-age-mcp",
+  "license": "MIT",
+  "keywords": ["apache-age", "postgresql", "cypher", "graph-database"],
+  "userConfig": {
+    "database_url": {
+      "type": "string",
+      "title": "Database URL",
+      "description": "PostgreSQL connection string for a database with the Apache AGE extension, e.g. postgresql://user:password@localhost:5432/postgres",
+      "required": true,
+      "sensitive": true
+    },
+    "read_only": {
+      "type": "boolean",
+      "title": "Read-only",
+      "description": "Reject Cypher write clauses and run queries in read-only transactions",
+      "default": true
+    },
+    "max_rows": {
+      "type": "number",
+      "title": "Maximum rows",
+      "description": "Maximum rows returned by a query",
+      "default": 500,
+      "min": 1,
+      "max": 100000
+    },
+    "statement_timeout_ms": {
+      "type": "number",
+      "title": "Statement timeout (ms)",
+      "description": "statement_timeout applied to every query, in milliseconds",
+      "default": 15000,
+      "min": 1,
+      "max": 3600000
+    }
+  }
+}

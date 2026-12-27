@@ -35,7 +35,7 @@ Keep the tool surface small. A new tool or option should solve a problem that th
 ## Releasing
 
 1. Add the release to `CHANGELOG.md`.
-2. Set the version with `npm version X.Y.Z --no-git-tag-version`, and set both `version` fields in `server.json` to match. `node scripts/check-version.mjs` checks that they agree; CI runs it too.
+2. Set the version with `npm version X.Y.Z --no-git-tag-version`, and set both `version` fields in `server.json` to match. Also bump the Claude Code plugin: `version` in `plugin/.claude-plugin/plugin.json` and the pinned `apache-age-mcp@X.Y.Z` in `plugin/.mcp.json`. `node scripts/check-version.mjs` checks that they all agree; CI runs it too. Installed plugins follow `main`, so approve the npm version soon after merging.
 3. Merge to `main`, tag that commit `vX.Y.Z` and push the tag. The release workflow refuses tags on commits that are not on `main`. Its `test` job checks the tag against the versions and runs lint, build and the full test suite; its `publish` job then stages the version on npm through trusted publishing (`npm stage publish`, with provenance).
 4. Approve the staged version on npmjs.com (Staged Packages) with 2FA. The trusted publisher is stage-only, so nothing reaches npm without this approval.
 5. The `mcp-registry` job waits up to an hour for the approved version to appear on npm, then publishes `server.json` to the MCP Registry. If the approval comes later, re-run that job. Re-running the release skips staging if that version is already on npm.
