@@ -59,7 +59,7 @@ This repository is also a plugin marketplace. In Claude Code, run:
 
 Then set the connection string with `/plugin configure apache-age-mcp@apache-age-mcp` and restart Claude Code. The **Database URL** (`DATABASE_URL`) is required and is kept in Claude Code's credential store, not in `settings.json`. Read-only mode (`AGE_READ_ONLY`), maximum rows (`AGE_MAX_ROWS`) and statement timeout (`AGE_STATEMENT_TIMEOUT_MS`) are optional. The plugin takes these four from its own options, not from your shell environment.
 
-The plugin starts a pinned version of the npm package with `npx`, so Node.js 22 or later is needed. The first start downloads the package; if it times out, reconnect from `/mcp`.
+The plugin starts a pinned version of the npm package with `npx`, so Node.js 22 or later is needed. The first start downloads the package, which can take longer than Claude Code's startup timeout on a slow connection. To avoid that, download it once before the first start with `npm cache add apache-age-mcp@0.3.0`, or start Claude Code with a longer timeout, for example `MCP_TIMEOUT=60000 claude`. If a first start still timed out, run `npm cache verify` and reconnect from `/mcp`.
 
 ## Run with Docker
 
