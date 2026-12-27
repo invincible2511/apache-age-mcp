@@ -1,6 +1,7 @@
 # apache-age-mcp: MCP server for Apache AGE
 
 [![npm](https://img.shields.io/npm/v/apache-age-mcp)](https://www.npmjs.com/package/apache-age-mcp)
+[![apache-age-mcp MCP server](https://glama.ai/mcp/servers/invincible2511/apache-age-mcp/badges/score.svg)](https://glama.ai/mcp/servers/invincible2511/apache-age-mcp)
 
 An MCP server for Apache AGE: explore and query PostgreSQL graph databases with Cypher from Claude Desktop, Claude Code, Cursor and other Model Context Protocol clients. It lists your graphs, describes their schema and indexes, runs Cypher with parameters, walks a vertex's neighbourhood, and shows query plans with index suggestions, read-only by default.
 
@@ -44,6 +45,8 @@ npx -y apache-age-mcp
 ```
 
 To pin a version, use `npx -y apache-age-mcp@0.3.0`. To install it globally instead, run `npm install -g apache-age-mcp` and use `apache-age-mcp` as the command in the client configurations below.
+
+The server is also listed on [Glama](https://glama.ai/mcp/servers/invincible2511/apache-age-mcp), where you can browse its tools, check its quality score and try it in the [MCP Inspector](https://glama.ai/mcp/inspector) before installing.
 
 ## Quick start
 
