@@ -15,11 +15,15 @@ const pinned = Object.values(read("plugin/.mcp.json").mcpServers)
   .find((arg) => arg.startsWith(`${pkg.name}@`));
 const npmPackage = server.packages?.find((p) => p.registryType === "npm" && p.identifier === pkg.name);
 
+const image = "ghcr.io/invincible2511/apache-age-mcp:";
+const ociPackage = server.packages?.find((p) => p.registryType === "oci" && p.identifier.startsWith(image));
+
 const checks = [
   ["package-lock.json version", lock.version],
   ['package-lock.json packages[""].version', lock.packages?.[""]?.version],
   ["server.json version", server.version],
   ["server.json npm package version", npmPackage?.version],
+  ["server.json OCI image tag", ociPackage?.identifier.slice(image.length)],
   ["plugin.json version", plugin.version],
   ["plugin/.mcp.json pinned npm version", pinned?.slice(pkg.name.length + 1)],
 ];

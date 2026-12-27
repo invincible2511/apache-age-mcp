@@ -7,6 +7,7 @@ All notable changes to this project are documented here. The project follows [se
 ### Added
 
 - Claude Code plugin: the repository is a plugin marketplace (`/plugin marketplace add invincible2511/apache-age-mcp`) whose plugin starts the pinned npm version and asks for the database URL and limits.
+- Docker image: each release publishes a multi-arch (`linux/amd64`, `linux/arm64`) image with provenance and SBOM to `ghcr.io/invincible2511/apache-age-mcp`, also listed in `server.json`.
 
 ## 0.3.0
 

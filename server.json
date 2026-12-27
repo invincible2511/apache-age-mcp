@@ -55,6 +55,51 @@
           "default": "age"
         }
       ]
+    },
+    {
+      "registryType": "oci",
+      "identifier": "ghcr.io/invincible2511/apache-age-mcp:0.3.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "DATABASE_URL",
+          "description": "PostgreSQL connection string for a database with the Apache AGE extension.",
+          "isRequired": true,
+          "isSecret": true,
+          "format": "string",
+          "placeholder": "postgresql://user:password@localhost:5432/postgres"
+        },
+        {
+          "name": "AGE_READ_ONLY",
+          "description": "Reject Cypher write clauses and run queries in read-only transactions. Set to false to allow writes.",
+          "isRequired": false,
+          "format": "boolean",
+          "default": "true"
+        },
+        {
+          "name": "AGE_MAX_ROWS",
+          "description": "Maximum rows returned by a query, 1 to 100000.",
+          "isRequired": false,
+          "format": "number",
+          "default": "500"
+        },
+        {
+          "name": "AGE_STATEMENT_TIMEOUT_MS",
+          "description": "statement_timeout applied to every query, in milliseconds.",
+          "isRequired": false,
+          "format": "number",
+          "default": "15000"
+        },
+        {
+          "name": "AGE_LIBRARY",
+          "description": "Library passed to LOAD on each new connection; empty to skip LOAD when AGE is preloaded.",
+          "isRequired": false,
+          "format": "string",
+          "default": "age"
+        }
+      ]
     }
   ]
 }

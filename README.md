@@ -61,6 +61,32 @@ Then set the connection string with `/plugin configure apache-age-mcp@apache-age
 
 The plugin starts a pinned version of the npm package with `npx`, so Node.js 22 or later is needed. The first start downloads the package; if it times out, reconnect from `/mcp`.
 
+## Run with Docker
+
+Each release from the next one on also publishes an image for `linux/amd64` and `linux/arm64` to `ghcr.io/invincible2511/apache-age-mcp`, tagged with the version and `latest`. It speaks MCP over stdio, so run it with `-i`:
+
+```sh
+docker run -i --rm -e DATABASE_URL=postgresql://age:age@host.docker.internal:5455/age ghcr.io/invincible2511/apache-age-mcp
+```
+
+Inside a container, `localhost` is the container itself. For a database on your machine, use `host.docker.internal`; on Linux, also pass `--add-host=host.docker.internal:host-gateway`.
+
+An MCP client configuration that runs the image, taking the connection string from the `env` block:
+
+```json
+{
+  "mcpServers": {
+    "apache-age": {
+      "command": "docker",
+      "args": ["run", "-i", "--rm", "-e", "DATABASE_URL", "ghcr.io/invincible2511/apache-age-mcp"],
+      "env": {
+        "DATABASE_URL": "postgresql://age:age@host.docker.internal:5455/age"
+      }
+    }
+  }
+}
+```
+
 ## Quick start
 
 Start a local AGE database seeded with a small movies graph (optional, if you do not have one yet):

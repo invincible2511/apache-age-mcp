@@ -28,3 +28,7 @@ jobs:
       - run: npm run build
       # Docker is available on ubuntu-latest, so the integration tests run against apache/age here.
       - run: npm test
+      - name: Build the Docker image
+        run: docker build -t apache-age-mcp:ci .
+      - name: Smoke test the image over stdio
+        run: node scripts/smoke-image.mjs apache-age-mcp:ci
