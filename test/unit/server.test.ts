@@ -447,6 +447,13 @@ describe("dialect hints in errors", () => {
     expect(result.text.split("\n").filter((l) => l.startsWith("apache-age-mcp hint: "))).toHaveLength(3);
   });
 
+  it("keeps the query error and every hint when the AGE version cannot be read", async () => {
+    const c = await connect(new FailingDatabase(pgError("42601", "boom")));
+    const result = await call(c, "run_cypher", { graph: "g", query: "RETURN any(x IN [1] WHERE x > 0)" });
+    expect(result.text).toContain("PostgreSQL error 42601: boom");
+    expect(result.text).toContain("apache-age-mcp hint: AGE before 1.8 does not accept reduce()");
+  });
+
   it("adds nothing when no rule matches", async () => {
     const c = await connect(new FailingDatabase(pgError("42601", "boom")));
     const result = await call(c, "run_cypher", { graph: "g", query: "MATCH (a RETURN a" });
@@ -679,6 +686,25 @@ describe("validate_cypher", () => {
     const { json } = await call(c, "validate_cypher", { graph: "g", query });
     expect(json.valid).toBe(false);
     expect(json.problems[0]).toMatchObject({ rule: "label-alternation", offset: query.indexOf("|") });
+  });
+
+  it.each([
+    ["1.7.0", ["list-predicate"]],
+    ["1.8.0", []],
+  ])("applies the rules of the installed AGE version %s", async (version, expected) => {
+    const db = new FakeDatabase([[{ version }], [["Result"]]] as unknown as unknown[][][]);
+    const c = await connect(db);
+    const { json } = await call(c, "validate_cypher", { graph: "g", query: "RETURN any(x IN [1] WHERE x > 0)" });
+    expect(json.problems.map((p: { rule: string }) => p.rule)).toEqual(expected);
+    expect(json.valid).toBe(expected.length === 0);
+    expect(db.calls[0]!.session).toEqual({ readOnly: true });
+  });
+
+  it("does not read the AGE version when no problem depends on it", async () => {
+    const db = new FakeDatabase();
+    const c = await connect(db);
+    await call(c, "validate_cypher", { graph: "g", query: "CALL { RETURN 1 } RETURN 1" });
+    expect(db.calls.some((q) => q.sql.includes("extversion"))).toBe(false);
   });
 
   it("keeps the PostgreSQL code and message of an EXPLAIN failure", async () => {

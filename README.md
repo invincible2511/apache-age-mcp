@@ -34,7 +34,7 @@ Results come back as `agtype` text such as `{"id": 844424930131969, "label": "Pe
 - Node.js 22 or later
 - PostgreSQL with the Apache AGE extension installed (`CREATE EXTENSION age;`)
 
-The integration tests run against the `apache/age:release_PG17_1.7.0` Docker image. Other AGE releases with the same catalog layout should work but are not tested.
+The integration tests run against AGE 1.7.0 on PostgreSQL 17 and AGE 1.8.0 on PostgreSQL 18. Other AGE releases with the same catalog layout should work but are not tested.
 
 ## Install
 
@@ -44,7 +44,7 @@ The server is published on npm as [`apache-age-mcp`](https://www.npmjs.com/packa
 npx -y apache-age-mcp
 ```
 
-To pin a version, use `npx -y apache-age-mcp@0.3.0`. To install it globally instead, run `npm install -g apache-age-mcp` and use `apache-age-mcp` as the command in the client configurations below.
+To pin a version, use `npx -y apache-age-mcp@0.3.1`. To install it globally instead, run `npm install -g apache-age-mcp` and use `apache-age-mcp` as the command in the client configurations below.
 
 The server is also listed on [Glama](https://glama.ai/mcp/servers/invincible2511/apache-age-mcp), where you can browse its tools, check its quality score and try it in the [MCP Inspector](https://glama.ai/mcp/inspector) before installing.
 
@@ -59,11 +59,11 @@ This repository is also a plugin marketplace. In Claude Code, run:
 
 Then set the connection string with `/plugin configure apache-age-mcp@apache-age-mcp` and restart Claude Code. The **Database URL** (`DATABASE_URL`) is required and is kept in Claude Code's credential store, not in `settings.json`. Read-only mode (`AGE_READ_ONLY`), maximum rows (`AGE_MAX_ROWS`) and statement timeout (`AGE_STATEMENT_TIMEOUT_MS`) are optional. The plugin takes these four from its own options, not from your shell environment.
 
-The plugin starts a pinned version of the npm package with `npx`, so Node.js 22 or later is needed. The first start downloads the package, which can take longer than Claude Code's startup timeout on a slow connection. To avoid that, download it once before the first start with `npm cache add apache-age-mcp@0.3.0`, or start Claude Code with a longer timeout, for example `MCP_TIMEOUT=60000 claude`. If a first start still timed out, run `npm cache verify` and reconnect from `/mcp`.
+The plugin starts a pinned version of the npm package with `npx`, so Node.js 22 or later is needed. The first start downloads the package, which can take longer than Claude Code's startup timeout on a slow connection. To avoid that, download it once before the first start with `npm cache add apache-age-mcp@0.3.1`, or start Claude Code with a longer timeout, for example `MCP_TIMEOUT=60000 claude`. If a first start still timed out, run `npm cache verify` and reconnect from `/mcp`.
 
 ## Run with Docker
 
-Each release from the next one on also publishes an image for `linux/amd64` and `linux/arm64` to `ghcr.io/invincible2511/apache-age-mcp`, tagged with the version and `latest`. It speaks MCP over stdio, so run it with `-i`:
+Each release from 0.3.1 on also publishes an image for `linux/amd64` and `linux/arm64` to `ghcr.io/invincible2511/apache-age-mcp`, tagged with the version and `latest`. It speaks MCP over stdio, so run it with `-i`:
 
 ```sh
 docker run -i --rm -e DATABASE_URL=postgresql://age:age@host.docker.internal:5455/age ghcr.io/invincible2511/apache-age-mcp
@@ -191,7 +191,7 @@ Every new connection runs `LOAD 'age'` (or the library named in `AGE_LIBRARY`) a
 | `run_cypher` | Runs one Cypher statement and returns rows as JSON. Columns are inferred from `RETURN`. | `graph`, `query`, `params`, `columns`, `limit` | `columns`, `rows`, `row_count`, `truncated`, `note` when truncated |
 | `get_vertex_neighbors` | Finds vertices by label and property value and returns the vertices and edges within `depth` hops. | `graph`, `label`, `property`, `value`, `depth` (1 to 5), `direction`, `edge_label`, `limit` | `start`, `start_truncated`, `neighbors: [{depth, vertex}]`, `edges`, `paths_read`, `truncated`, `note` |
 | `explain_cypher` | Returns the PostgreSQL plan and the generated SQL, with index suggestions. With `analyze: true` it executes the query and always rolls back. | `graph`, `query`, `params`, `columns`, `analyze` | `sql`, `analyzed`, `plan`, `index_suggestions: [{label, property, kind, sql}]` |
-| `validate_cypher` | Checks a query without running it: syntax AGE 1.7 does not accept (with the AGE form), labels and property keys missing from the graph, and the error PostgreSQL gives when planning it. Always read-only and rolled back. | `graph`, `query`, `params`, `columns` | `valid`, `problems: [{rule, severity, message, fix, offset}]`, `writes`, `columns`, `sql` |
+| `validate_cypher` | Checks a query without running it: syntax the installed AGE version does not accept (with the AGE form), labels and property keys missing from the graph, and the error PostgreSQL gives when planning it. Always read-only and rolled back. | `graph`, `query`, `params`, `columns` | `valid`, `problems: [{rule, severity, message, fix, offset}]`, `writes`, `columns`, `sql` |
 | `cypher_to_sql` | Turns a query into the SQL an application runs: the `SELECT * FROM ag_catalog.cypher(...) AS (...)` statement, the `$name` parameters and how to bind them, and the session setup. Does not touch the database. | `graph`, `query`, `columns` | `sql`, `columns`, `parameters`, `param_note`, `setup_sql` |
 
 New in 0.2.0: `describe_graph` returns `sampled_rows`, `optional_keys`, `sample` and `indexes` per label and accepts `sample`; `explain_cypher` returns `index_suggestions`. Every 0.1.0 field is unchanged.
@@ -230,20 +230,20 @@ Parameters are passed as a JSON object and referenced as `$name` in Cypher:
 
 `valid` is false only when a problem has severity `error`. In read-only mode a write clause is reported as a `read-only-mode` problem rather than refused. Nothing is ever written: planning runs in a read-only transaction that is rolled back, even when `AGE_READ_ONLY=false`. AGE creates a missing label while it parses `CREATE` and `MERGE`, which a read-only transaction forbids, so a query that would create a new label gets an `info` problem (`new-label`): its syntax was accepted, but it could not be planned.
 
-The error rules, each tested against AGE 1.7 in both its rejected and its accepted form:
+The error rules, each tested against AGE 1.7 and 1.8 in both its rejected and its accepted form. AGE 1.8 accepts the forms marked "before 1.8", so they are only reported on older versions:
 
 | Rule | Flags | AGE form |
 | --- | --- | --- |
 | `label-alternation` | `[:A|B]`, `(:A:B)` | `type(r) IN ['A', 'B']`, or `UNION` |
-| `merge-on-action` | `MERGE ... ON CREATE SET / ON MATCH SET` | `MERGE`, then `SET` with `coalesce` |
+| `merge-on-action` (before 1.8) | `MERGE ... ON CREATE SET / ON MATCH SET` | `MERGE`, then `SET` with `coalesce` |
 | `call-subquery` | `CALL { ... }` | chain with `WITH`; `EXISTS { }` and `COUNT { }` work |
 | `apoc` | `apoc.*` | plain Cypher or SQL functions |
 | `foreach` | `FOREACH` | `UNWIND` |
 | `load-csv` | `LOAD CSV` | `load_labels_from_file`, or `UNWIND` over params |
 | `shortest-path` | `shortestPath`, `allShortestPaths` | bounded `[*1..n]` match ordered by `length(p)` |
 | `pattern-comprehension` | `[(a)-->(b) | b.x]` | `OPTIONAL MATCH` and `collect()` |
-| `list-predicate` | `reduce`, `any`, `all`, `none`, `single` | `UNWIND` and aggregate, or a list comprehension |
-| `bare-pattern-predicate` | `WHERE (a)-[:R]->()` | `WHERE exists((a)-[:R]->())` |
+| `list-predicate` (before 1.8) | `reduce`, `any`, `all`, `none`, `single` | `UNWIND` and aggregate, or a list comprehension |
+| `bare-pattern-predicate` (before 1.8) | `WHERE (a)-[:R]->()` | `WHERE exists((a)-[:R]->())` |
 
 Supported syntax is never flagged: `=~`, list comprehension, map projection, `CASE`, `OPTIONAL MATCH`, `UNWIND`, `UNION [ALL]`, `STARTS WITH`, `ENDS WITH`, `CONTAINS`, `EXISTS { }`, `COUNT { }`.
 
@@ -290,7 +290,7 @@ Besides tools, the server offers:
 - **Instructions.** On connection, clients receive a short guide: the `list_graphs`, `describe_graph`, `run_cypher` workflow, the AGE dialect traps (no `[:A|B]` alternation, `exists()` for pattern predicates, one statement per call, `RETURN *` needs `columns`), whether the server is read-only, and the row cap. Many clients add this to the model's context.
 - **The `explore_graph` prompt.** Takes a `graph` argument, with completion of graph names, and asks the model to describe the graph, sample its data and suggest questions it can answer.
 - **The `write_cypher` prompt.** Takes a plain-language `question` and a `graph` (with completion of graph names). The prompt text carries the graph's schema (estimated counts, sampled property keys, edge endpoints), the dialect cheat sheet, starter queries built from the graph's real edge patterns (labels with unusual characters are quoted with backticks), and the workflow: `validate_cypher`, then `run_cypher`, then `cypher_to_sql` for application code. The schema is read in a read-only session.
-- **The `age://dialect` resource.** A static Markdown cheat sheet generated from the dialect rule table: for each rule the Neo4j form, that AGE 1.7 does not accept it, and the AGE form, plus the syntax that is supported and never flagged. It needs no database access.
+- **The `age://dialect` resource.** A static Markdown cheat sheet generated from the dialect rule table: for each rule the Neo4j form, whether AGE rejects it in every tested version or only before 1.8, and the AGE form, plus the syntax that is supported and never flagged. It needs no database access.
 - **The `age://graphs/{graph}/schema` resource.** One JSON resource per graph, listed from `list_graphs`, containing the `describe_graph` output with planner-estimated counts (`exact_counts: false`) so reading it stays cheap. Resources and completions are always read in read-only transactions.
 
 ## Security model
@@ -346,13 +346,16 @@ It is designed to be: read-only by default, with every query time-limited and ro
 Only if you set `AGE_READ_ONLY=false`. With writes enabled, `run_cypher` accepts `CREATE`, `MERGE`, `SET`, `DELETE` and `REMOVE`, and the tool is marked as destructive so clients can ask for confirmation.
 
 **Does it work with Neo4j Cypher?**
-It sends Cypher to AGE as written, so AGE's dialect applies. Some Neo4j syntax is not supported by AGE 1.7, for example relationship type alternation (`[:A|B]`) and bare pattern predicates in `WHERE`. The server's instructions warn the model about these up front, and errors from AGE are returned with PostgreSQL's detail and hint so it can adjust the query. When the error is a syntax error (42601) or an undefined function (42883), the dialect rules run on the query and each match adds a line `apache-age-mcp hint: <message> Use: <fix>` with the AGE form.
+It sends Cypher to AGE as written, so AGE's dialect applies. Some Neo4j syntax is not supported by AGE, for example relationship type alternation (`[:A|B]`) and `CALL { }` subqueries. Some works only from AGE 1.8 on, for example `MERGE ... ON CREATE SET` and bare pattern predicates in `WHERE`. The server's instructions warn the model about these up front, and errors from AGE are returned with PostgreSQL's detail and hint so it can adjust the query. When the error is a syntax error (42601) or an undefined function (42883), the dialect rules run on the query and each match adds a line `apache-age-mcp hint: <message> Use: <fix>` with the AGE form.
 
 **Why do I get `access to library "age" is not allowed`?**
 The connecting role is not a superuser, and PostgreSQL only allows non-superusers to load libraries from `$libdir/plugins`. See the end of the security model section.
 
 **Which AGE and PostgreSQL versions are supported?**
-The tests run against Apache AGE 1.7.0 on PostgreSQL 17 (`apache/age:release_PG17_1.7.0`). Other versions are likely to work but are not tested.
+The tests run against Apache AGE 1.7.0 on PostgreSQL 17 and AGE 1.8.0 on PostgreSQL 18. Other versions are likely to work but are not tested.
+
+**Is it still being developed?**
+It is in maintenance: bugs get fixed, and new features are added when people ask for them. If you need something, open an issue.
 
 ## Development
 

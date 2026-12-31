@@ -50,8 +50,8 @@ const columns = z
   );
 
 const AGE_DIALECT_NOTES =
-  "AGE does not support Neo4j-only syntax such as relationship type alternation [:A|B] or bare pattern predicates " +
-  "(use exists((a)-[:R]->())).";
+  "AGE does not support Neo4j-only syntax such as relationship type alternation [:A|B] or, before AGE 1.8, bare pattern " +
+  "predicates (use exists((a)-[:R]->())).";
 
 /** Sent to clients on initialize; many put it in the model's system prompt. */
 export function serverInstructions({ readOnly, maxRows }: Pick<Config, "readOnly" | "maxRows">): string {
@@ -254,7 +254,7 @@ export function createServer(context: ToolContext): McpServer {
     {
       title: "Validate Cypher",
       description:
-        "Check a Cypher query without running it. Reports syntax AGE 1.7 does not accept (each with the AGE form), " +
+        "Check a Cypher query without running it. Reports syntax the installed AGE version does not accept (each with the AGE form), " +
         "labels and property keys missing from the graph with the closest existing name, and any error PostgreSQL " +
         "raises when planning it. Nothing is written: planning runs in a read-only transaction that is rolled back. " +
         "Call it before run_cypher when unsure; valid is false only when a problem has severity error.",
@@ -331,7 +331,7 @@ export function createServer(context: ToolContext): McpServer {
     "age://dialect",
     {
       title: "AGE Cypher dialect",
-      description: "What Apache AGE 1.7 does not accept from Neo4j Cypher, the AGE form of each, and what is supported.",
+      description: "What Apache AGE does not accept from Neo4j Cypher, the AGE form of each, and what is supported.",
       mimeType: "text/markdown",
     },
     async (uri) => ({ contents: [{ uri: uri.href, mimeType: "text/markdown", text: dialectCheatSheet() }] }),

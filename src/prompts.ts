@@ -20,21 +20,21 @@ const SUPPORTED = [
 /** Generated from DIALECT_RULES so the rules and the cheat sheet cannot drift apart. */
 export function dialectCheatSheet(): string {
   return [
-    "# Apache AGE 1.7 Cypher dialect",
+    "# Apache AGE Cypher dialect",
     "",
-    "AGE runs a subset of openCypher. These Neo4j forms are not accepted; use the AGE form.",
+    "AGE runs a subset of openCypher. These Neo4j forms are not accepted, some of them only before AGE 1.8; use the AGE form.",
     "",
     ...DIALECT_RULES.flatMap((rule) => [
       `## ${rule.id}`,
       `- Neo4j: \`${rule.neo4j}\``,
-      `- AGE 1.7: ${rule.message}`,
+      `- AGE: ${rule.message}`,
       `- AGE form: ${rule.fix}`,
       "",
     ]),
     "## Supported and never flagged",
     SUPPORTED.join(", "),
     "",
-    "Rules follow the installed AGE version, so features added in later releases are not reported as errors.",
+    "validate_cypher follows the installed AGE version, so forms that AGE 1.8 added are not reported as errors there.",
     "",
     "Also: one statement per call, `RETURN *` needs explicit columns, and values go through `$name` params.",
   ].join("\n");
@@ -103,7 +103,7 @@ export function writeCypherPrompt(question: string, schema: GraphSchema): string
     ...(starters.length > 0 ? ["```cypher", ...starters, "```"] : ["The graph has no labels yet."]),
     ...(skipped > 0 ? [`${skipped} label(s) with backticks or control characters were left out of the starter queries.`] : []),
     "",
-    dialectCheatSheet().replace("# Apache AGE 1.7 Cypher dialect", "## Dialect"),
+    dialectCheatSheet().replace("# Apache AGE Cypher dialect", "## Dialect"),
     "",
     "## Workflow",
     "1. Call validate_cypher with your query and fix every error it reports.",

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { checkDialect, closestName, referencedNames } from "../../src/dialect.js";
+import { checkDialect, closestName, referencedNames, rulesFor } from "../../src/dialect.js";
 
 const rules = (query: string) => checkDialect(query).map((p) => p.rule);
 
@@ -65,6 +65,19 @@ describe("dialect rules", () => {
 
   it.each(accepted)("%s accepts %s", (rule, query) => {
     expect(rules(query)).not.toContain(rule);
+  });
+
+  it("drops the rules that AGE 1.8 made obsolete, from 1.8 on", () => {
+    const dropped = (version: string | undefined) => {
+      const kept = new Set(rulesFor(version).map((rule) => rule.id));
+      return [...new Set(rejected.map(([rule]) => rule))].filter((rule) => !kept.has(rule));
+    };
+    const since18 = ["merge-on-action", "list-predicate", "bare-pattern-predicate"];
+    expect(dropped("1.8.0")).toEqual(since18);
+    expect(dropped("1.10.0")).toEqual(since18);
+    expect(dropped("2.0.0")).toEqual(since18);
+    expect(dropped("1.7.0")).toEqual([]);
+    expect(dropped(undefined)).toEqual([]);
   });
 
   it("reports one problem per occurrence with the offset of the offending token", () => {

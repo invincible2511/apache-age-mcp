@@ -7,13 +7,13 @@
     "url": "https://github.com/invincible2511/apache-age-mcp",
     "source": "github"
   },
-  "version": "0.3.0",
+  "version": "0.3.1",
   "packages": [
     {
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "apache-age-mcp",
-      "version": "0.3.0",
+      "version": "0.3.1",
       "transport": {
         "type": "stdio"
       },
@@ -58,7 +58,7 @@
     },
     {
       "registryType": "oci",
-      "identifier": "ghcr.io/invincible2511/apache-age-mcp:0.3.0",
+      "identifier": "ghcr.io/invincible2511/apache-age-mcp:0.3.1",
       "transport": {
         "type": "stdio"
       },

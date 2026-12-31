@@ -7,6 +7,7 @@ import type { StartedTestContainer } from "testcontainers";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { buildCypherSql } from "../../src/cypher.js";
 import { PgDatabase } from "../../src/db.js";
+import { rulesFor } from "../../src/dialect.js";
 import { createServer } from "../../src/server.js";
 
 // Runs against AGE_TEST_DATABASE_URL when set (its "movies" and "mcp_scratch" graphs
@@ -57,6 +58,7 @@ describe.skipIf(!enabled)("Apache AGE integration", () => {
   let readOnly: Harness;
   let readWrite: Harness;
   let tinyTimeout: Harness;
+  let ageVersion: string;
 
   beforeAll(async () => {
     if (externalUrl) {
@@ -74,6 +76,9 @@ describe.skipIf(!enabled)("Apache AGE integration", () => {
     const admin = new pg.Client({ connectionString: url });
     await admin.connect();
     await admin.query(seedSql);
+    const { rows } = await admin.query<{ version: string }>("SELECT extversion AS version FROM pg_extension WHERE extname = 'age'");
+    ageVersion = rows[0]!.version;
+    console.info(`Testing against AGE ${ageVersion}`);
     await admin.query(`
       SELECT drop_graph('mcp_scratch', true) FROM ag_catalog.ag_graph WHERE name = 'mcp_scratch';
       SELECT create_graph('mcp_scratch');
@@ -301,7 +306,7 @@ describe.skipIf(!enabled)("Apache AGE integration", () => {
     const result = await call(readOnly, "run_cypher", { graph: "movies", query: "MATCH (a)-[r:A|B]->(b) RETURN r" });
     expect(result.isError).toBe(true);
     expect(result.text).toMatch(/^PostgreSQL error 42601/);
-    expect(result.text).toContain("apache-age-mcp hint: AGE 1.7 does not accept several labels in one pattern element");
+    expect(result.text).toContain("apache-age-mcp hint: AGE does not accept several labels in one pattern element");
     expect(result.text).toContain("type(r) IN ['A', 'B']");
   });
 
@@ -489,13 +494,15 @@ describe.skipIf(!enabled)("Apache AGE integration", () => {
       ["bare-pattern-predicate", "MATCH (a:Person) WHERE NOT (a)-->(:Movie) RETURN a", "MATCH (a:Person) WHERE NOT exists((a)-->(:Movie)) RETURN a"],
     ];
 
-    it.each(forms)("%s: AGE rejects the flagged form and accepts the fix (%#)", async (rule, rejected, accepted) => {
-      expect(await ageAccepts(rejected), `AGE should reject: ${rejected}`).toBe(false);
+    it.each(forms)("%s: flags the form exactly when AGE rejects it, and AGE accepts the fix (%#)", async (rule, rejected, accepted) => {
+      const flagged = rulesFor(ageVersion).some((r) => r.id === rule);
+      expect(await ageAccepts(rejected), `AGE ${ageVersion}: ${rejected}`).toBe(!flagged);
       expect(await ageAccepts(accepted), `AGE should accept: ${accepted}`).toBe(true);
 
       const bad = await call(readWrite, "validate_cypher", { graph: "movies", query: rejected });
-      expect(bad.json.problems.map((p: { rule: string }) => p.rule), rejected).toContain(rule);
-      expect(bad.json.valid).toBe(false);
+      if (flagged) expect(bad.json.problems.map((p: { rule: string }) => p.rule), rejected).toContain(rule);
+      else expect(bad.json.problems, rejected).toEqual([]);
+      expect(bad.json.valid).toBe(!flagged);
 
       const good = await call(readWrite, "validate_cypher", { graph: "movies", query: accepted });
       expect(good.json.problems, accepted).toEqual([]);

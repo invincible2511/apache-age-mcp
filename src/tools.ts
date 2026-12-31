@@ -14,7 +14,7 @@ import {
   tokenize,
 } from "./cypher.js";
 import type { Database, Session } from "./db.js";
-import { checkDialect, closestName, referencedNames, type NameRef, type Problem } from "./dialect.js";
+import { checkDialect, closestName, DIALECT_RULES, referencedNames, rulesFor, type NameRef, type Problem } from "./dialect.js";
 import { formatError, isPgError, UserError } from "./errors.js";
 import { suggestIndexes, type ExistingIndex, type LabelTable } from "./indexes.js";
 
@@ -278,13 +278,27 @@ function bindParams(params: CypherParams | undefined): unknown[] | undefined {
 
 const HINTED_CODES = new Set(["42601", "42883"]);
 
+const VERSIONED_RULES = new Set(DIALECT_RULES.filter((rule) => rule.since).map((rule) => rule.id));
+
+/** Dialect problems for the installed AGE version, which is only read when a problem depends on it. */
+async function dialectProblems(db: Database, cypher: string): Promise<Problem[]> {
+  const problems = checkDialect(cypher);
+  if (!problems.some((p) => VERSIONED_RULES.has(p.rule))) return problems;
+  const { rows } = await db.withSession({ readOnly: true }, (session) =>
+    session.query<{ version: string }>("SELECT extversion AS version FROM pg_catalog.pg_extension WHERE extname = 'age'"),
+  );
+  return checkDialect(cypher, rulesFor(rows[0]?.version));
+}
+
 /** Appends the dialect fix for each rule the query trips when PostgreSQL rejects it as a syntax error or unknown function. */
-async function withDialectHints<T>(cypher: string, work: () => Promise<T>): Promise<T> {
+async function withDialectHints<T>(db: Database, cypher: string, work: () => Promise<T>): Promise<T> {
   try {
     return await work();
   } catch (error) {
     if (!isPgError(error) || !HINTED_CODES.has(error.code ?? "")) throw error;
-    const hints = checkDialect(cypher).map((p) => `apache-age-mcp hint: ${p.message} Use: ${p.fix}`);
+    // The query error matters more than a failure to read the version.
+    const problems = await dialectProblems(db, cypher).catch(() => checkDialect(cypher));
+    const hints = problems.map((p) => `apache-age-mcp hint: ${p.message} Use: ${p.fix}`);
     if (hints.length === 0) throw error;
     throw new UserError([formatError(error), ...hints].join("\n"));
   }
@@ -302,7 +316,7 @@ export async function runCypher({ db, config }: ToolContext, args: RunCypherArgs
     limit: prepared.writes.length > 0 ? undefined : maxRows + 1,
   });
 
-  const { rows } = await withDialectHints(prepared.cypher, () =>
+  const { rows } = await withDialectHints(db, prepared.cypher, () =>
     db.withSession({ readOnly: prepared.readOnlySession }, (session) => session.queryArrays(sql, bindParams(args.params))),
   );
 
@@ -340,7 +354,7 @@ export async function explainCypher({ db, config }: ToolContext, args: ExplainCy
     withParams: args.params !== undefined,
   });
   const options = args.analyze ? "ANALYZE, BUFFERS, FORMAT TEXT" : "FORMAT TEXT";
-  const { plan, suggestions } = await withDialectHints(prepared.cypher, () =>
+  const { plan, suggestions } = await withDialectHints(db, prepared.cypher, () =>
     db.withSession({ readOnly: prepared.readOnlySession, rollback: true }, async (session) => {
       const { rows } = await session.queryArrays(`EXPLAIN (${options}) ${sql}`, bindParams(args.params));
       const plan = rows.map((row) => String(row[0])).join("\n");
@@ -480,7 +494,7 @@ export async function validateCypher({ db, config }: ToolContext, args: Validate
   let writes: string[];
   try {
     cypher = normalizeCypher(args.query);
-    problems.push(...checkDialect(cypher));
+    problems.push(...(await dialectProblems(db, cypher)));
     writes = findWriteClauses(cypher);
   } catch (error) {
     if (!(error instanceof UserError)) throw error;

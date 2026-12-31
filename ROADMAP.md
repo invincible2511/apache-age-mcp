@@ -1,6 +1,6 @@
 # Roadmap
 
-This is the plan for apache-age-mcp. It describes direction, not promises: there are no fixed dates, and a release ships when its tests pass against a real Apache AGE database. Released changes are listed in [CHANGELOG.md](CHANGELOG.md).
+apache-age-mcp is in maintenance: bugs get fixed, and new features are added when people ask for them. A release ships when its tests pass against a real Apache AGE database. Released changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## Principles
 
@@ -16,6 +16,7 @@ This is the plan for apache-age-mcp. It describes direction, not promises: there
 | 0.1.0 | Explore and query | `list_graphs`, `describe_graph`, `run_cypher`, `get_vertex_neighbors`, `explain_cypher`; read-only mode, row limits and statement timeouts. |
 | 0.2.0 | Understand the graph | Structured output for every tool; server instructions; `explore_graph` prompt; schema resource; index inspection and index suggestions; sampling details in `describe_graph`; release automation with npm provenance and the MCP Registry. |
 | 0.3.0 | Write correct AGE Cypher | `validate_cypher` with AGE 1.7 dialect rules and schema name checks; fix hints in syntax errors; `cypher_to_sql` for application code; `write_cypher` prompt; `age://dialect` resource. |
+| 0.3.1 | AGE 1.8 | Dialect rules follow the installed AGE version; tests on AGE 1.7 and 1.8; Docker image; Claude Code plugin. |
 
 ## 0.3.0: write correct AGE Cypher and use it from application code
 
@@ -53,26 +54,20 @@ Turns a Cypher query into the SQL an application runs, which is the most tedious
 | Neo4j syntax | Status in AGE 1.7 | AGE form |
 | --- | --- | --- |
 | `[:A\|B]`, `(:A:B)` | One label per pattern element | `type(r) IN ['A', 'B']`, or `UNION` |
-| `MERGE ... ON CREATE SET / ON MATCH SET` | Not in 1.7 (on AGE master) | `MERGE`, then `SET` with `coalesce` |
+| `MERGE ... ON CREATE SET / ON MATCH SET` | Not in 1.7, accepted from 1.8 | `MERGE`, then `SET` with `coalesce` |
 | `CALL { ... }` subqueries | Only function calls are accepted | Chain with `WITH`; `EXISTS { }` and `COUNT { }` are supported |
 | `apoc.*` | Not available | Plain Cypher or SQL functions |
 | `FOREACH`, `LOAD CSV`, `shortestPath`, pattern comprehension | Not in the grammar | `UNWIND`; `load_labels_from_file`; bounded variable-length match ordered by `length(p)` |
-| `reduce()`, `any()`, `all()`, `none()`, `single()` | Not in 1.7 (on AGE master) | `UNWIND` with aggregation, or list comprehension |
-| Bare pattern predicates in `WHERE` | Not accepted | `exists((a)-[:R]->())` |
+| `reduce()`, `any()`, `all()`, `none()`, `single()` | Not in 1.7, accepted from 1.8 | `UNWIND` with aggregation, or list comprehension |
+| Bare pattern predicates in `WHERE` | Not in 1.7, accepted from 1.8 | `exists((a)-[:R]->())` |
 
 Supported and never flagged: `=~`, list comprehension, map projection, `CASE`, `OPTIONAL MATCH`, `UNWIND`, `UNION [ALL]`, `CALL f() YIELD`, `STARTS WITH`, `ENDS WITH`, `CONTAINS`. Rules are tied to the installed AGE version (read from `pg_extension`), so features added in later AGE releases are not reported as errors.
 
-## 0.4.0: remote use
+## Ideas
 
-Under consideration.
+None of these is scheduled. If you need one, open an issue and say what for.
 
-- **Streamable HTTP transport**, opt-in, alongside stdio. It needs, at minimum: binding to localhost by default, DNS-rebinding protection, bearer-token authentication, and a clear model for many clients sharing one database credential. It ships only when all of these are in place.
-- **Version-aware dialect rules** for AGE 1.8 and later, as AGE adds `MERGE` actions and list predicates.
-
-## Later
-
-Ideas that fit the project but are not scheduled:
-
+- Streamable HTTP transport, opt-in, alongside stdio. It needs at least a localhost bind by default, DNS-rebinding protection and bearer-token authentication.
 - Typed casts and per-language snippets in `cypher_to_sql` (node-postgres, psycopg, JDBC).
 - Several graphs and custom `search_path` per connection.
 - Guided bulk loading through AGE's `load_labels_from_file` and `load_edges_from_file`, behind write mode.

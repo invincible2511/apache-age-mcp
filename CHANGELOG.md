@@ -2,10 +2,15 @@
 
 All notable changes to this project are documented here. The project follows [semantic versioning](https://semver.org/).
 
-## Unreleased
+## 0.3.1
+
+### Fixed
+
+- AGE 1.8: `validate_cypher` and the fix hints no longer report `MERGE ... ON CREATE SET / ON MATCH SET`, `reduce()`, `any()`, `all()`, `none()`, `single()` and bare patterns in `WHERE` as errors, because AGE 1.8 accepts them. The installed version is read from `pg_extension` when a query uses one of these forms. The server instructions, the `write_cypher` prompt and `age://dialect` say which forms depend on the version.
 
 ### Added
 
+- The integration tests also run against AGE 1.8.0 on PostgreSQL 18.
 - Claude Code plugin: the repository is a plugin marketplace (`/plugin marketplace add invincible2511/apache-age-mcp`) whose plugin starts the pinned npm version and asks for the database URL and limits.
 - Docker image: each release publishes a multi-arch (`linux/amd64`, `linux/arm64`) image with provenance and SBOM to `ghcr.io/invincible2511/apache-age-mcp`, also listed in `server.json`.
 

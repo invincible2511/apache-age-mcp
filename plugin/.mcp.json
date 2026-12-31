@@ -2,7 +2,7 @@
   "mcpServers": {
     "apache-age": {
       "command": "npx",
-      "args": ["-y", "apache-age-mcp@0.3.0"],
+      "args": ["-y", "apache-age-mcp@0.3.1"],
       "env": {
         "DATABASE_URL": "${user_config.database_url}",
         "AGE_READ_ONLY": "${user_config.read_only}",

@@ -11,6 +11,8 @@ export interface DialectRule {
   fix: string;
   /** Returns the source offset of each occurrence. Receives tokens only, so strings and comments never match. */
   match(view: TokenView): number[];
+  /** First AGE version that accepts the form. Without it, no tested version does. */
+  since?: string;
 }
 
 export interface Problem {
@@ -73,7 +75,8 @@ function keywordAt(view: TokenView, names: string[], followedBy?: (next: Token |
   return found;
 }
 
-const NOT_IMPLEMENTED = "AGE 1.7 does not accept";
+const NOT_IMPLEMENTED = "AGE does not accept";
+const BEFORE_1_8 = "AGE before 1.8 does not accept";
 
 function labelAlternation({ tokens, parent }: TokenView): number[] {
   const found: number[] = [];
@@ -184,7 +187,8 @@ export const DIALECT_RULES: DialectRule[] = [
     id: "merge-on-action",
     neo4j: "MERGE (n:P {id: 1}) ON CREATE SET n.new = true ON MATCH SET n.seen = true",
     severity: "error",
-    message: `${NOT_IMPLEMENTED} MERGE ... ON CREATE SET / ON MATCH SET.`,
+    since: "1.8",
+    message: `${BEFORE_1_8} MERGE ... ON CREATE SET / ON MATCH SET.`,
     fix: "Use MERGE on its own, then SET the properties, using coalesce(n.prop, value) to keep an existing value.",
     match: mergeActions,
   },
@@ -246,7 +250,8 @@ export const DIALECT_RULES: DialectRule[] = [
     id: "list-predicate",
     neo4j: "any(x IN xs WHERE x > 1), reduce(s = 0, x IN xs | s + x)",
     severity: "error",
-    message: `${NOT_IMPLEMENTED} reduce(), any(), all(), none() or single().`,
+    since: "1.8",
+    message: `${BEFORE_1_8} reduce(), any(), all(), none() or single().`,
     fix: "UNWIND the list and aggregate (count, sum, collect), or use a list comprehension such as size([x IN xs WHERE x > 1]) > 0.",
     match: (view) => keywordAt(view, ["REDUCE", "ANY", "ALL", "NONE", "SINGLE"], (next) => isSym(next, "(")),
   },
@@ -254,11 +259,23 @@ export const DIALECT_RULES: DialectRule[] = [
     id: "bare-pattern-predicate",
     neo4j: "MATCH (a) WHERE (a)-[:R]->()",
     severity: "error",
-    message: `${NOT_IMPLEMENTED} a bare pattern as a WHERE predicate.`,
+    since: "1.8",
+    message: `${BEFORE_1_8} a bare pattern as a WHERE predicate.`,
     fix: "Wrap the pattern in exists(), e.g. WHERE exists((a)-[:R]->()).",
     match: bareWherePatterns,
   },
 ];
+
+function atLeast(version: string, minimum: string): boolean {
+  const [major = 0, minor = 0] = version.split(".").map(Number);
+  const [minMajor = 0, minMinor = 0] = minimum.split(".").map(Number);
+  return major > minMajor || (major === minMajor && minor >= minMinor);
+}
+
+/** The rules that apply to an installed AGE version, or all of them when it is unknown. */
+export function rulesFor(version: string | undefined): DialectRule[] {
+  return DIALECT_RULES.filter((rule) => !(rule.since && version && atLeast(version, rule.since)));
+}
 
 /** Runs every dialect rule on a query. Strings and comments are skipped because rules see tokens only. */
 export function checkDialect(cypher: string, rules: DialectRule[] = DIALECT_RULES): Problem[] {

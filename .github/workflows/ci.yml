@@ -28,6 +28,10 @@ jobs:
       - run: npm run build
       # Docker is available on ubuntu-latest, so the integration tests run against apache/age here.
       - run: npm test
+      - name: Run the integration tests against AGE 1.8 on PostgreSQL 18
+        run: npm run test:integration
+        env:
+          AGE_TEST_IMAGE: apache/age:release_PG18_1.8.0
       - name: Build the Docker image
         run: docker build -t apache-age-mcp:ci .
       - name: Smoke test the image over stdio

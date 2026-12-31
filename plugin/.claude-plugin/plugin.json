@@ -1,7 +1,7 @@
 {
   "name": "apache-age-mcp",
   "displayName": "Apache AGE",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Explore and query Apache AGE graphs in PostgreSQL with Cypher, read-only by default.",
   "author": {
     "name": "Ajinkya Ashokrao Pawar",
