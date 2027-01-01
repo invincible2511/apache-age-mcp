@@ -1,5 +1,7 @@
-// Fails unless package.json, package-lock.json, server.json and the Claude Code plugin agree on
-// the version and server name, and, when a tag such as v1.2.3 is given, the tag matches that version.
+// Fails unless package.json, package-lock.json and server.json agree on the version and server name,
+// and, when a tag such as v1.2.3 is given, the tag matches that version. The Claude Code plugin only
+// has to agree with itself: it installs from main, so it stays on the last version published on npm
+// and moves to a new one after that version is approved there.
 //   node scripts/check-version.mjs [tag]
 import { readFileSync } from "node:fs";
 import process from "node:process";
@@ -24,8 +26,6 @@ const checks = [
   ["server.json version", server.version],
   ["server.json npm package version", npmPackage?.version],
   ["server.json OCI image tag", ociPackage?.identifier.slice(image.length)],
-  ["plugin.json version", plugin.version],
-  ["plugin/.mcp.json pinned npm version", pinned?.slice(pkg.name.length + 1)],
 ];
 const tag = process.argv[2];
 if (tag) checks.push(["tag", tag.replace(/^v/, "")]);
@@ -34,6 +34,10 @@ const problems = checks
   .filter(([, version]) => version !== pkg.version)
   .map(([what, version]) => `${what} is ${JSON.stringify(version)}, package.json version is ${JSON.stringify(pkg.version)}`);
 if (tag && !tag.startsWith("v")) problems.push(`tag ${JSON.stringify(tag)} should look like v${pkg.version}`);
+const pinnedVersion = pinned?.slice(pkg.name.length + 1);
+if (pinnedVersion !== plugin.version) {
+  problems.push(`plugin/.mcp.json pins ${JSON.stringify(pinnedVersion)}, plugin.json version is ${JSON.stringify(plugin.version)}`);
+}
 if (server.name !== pkg.mcpName) {
   problems.push(`server.json name ${JSON.stringify(server.name)} does not match package.json mcpName ${JSON.stringify(pkg.mcpName)}`);
 }
